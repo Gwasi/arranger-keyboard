@@ -293,6 +293,8 @@ class App:
         self.style_editor_instrument = "kick"
         self.style_editor_instrument_tab = "drums"
         self.style_editor_load_mode = False
+        self._style_editor_bass_drag = None
+        self._style_editor_bass_fade_drag = None
         self.song_sidebar = pygame.Rect(SIDEBAR_X, SIDEBAR_Y,
                                         SIDEBAR_W, SIDEBAR_H)
         self.song_panel_img = rounded_surface(
@@ -1251,7 +1253,7 @@ class App:
                 "comp": ""
             }
         def normalize_bass(bass):
-            # migrate old 0-15 index to MIDI 36+
+            # migrate old 0-15 index to MIDI 36+ and ensure 5-tuple with fade defaults
             if not bass:
                 return []
             if not isinstance(bass[0], (list, tuple)):
@@ -1259,10 +1261,22 @@ class App:
             try:
                 first_note = bass[0][1]
                 if isinstance(first_note, int) and first_note < 32:
-                    return [[e[0], 36 + e[1] if isinstance(e[1], int) else e[1], e[2] if len(e) > 2 else 1] for e in bass]
+                    return [[e[0], 36 + e[1] if isinstance(e[1], int) else e[1], e[2] if len(e) > 2 else 1, e[3] if len(e) > 3 else 0, e[4] if len(e) > 4 else 0] for e in bass]
             except Exception:
                 pass
-            return bass
+            # ensure 5 elements with defaults
+            normalized = []
+            for e in bass:
+                if isinstance(e, (list, tuple)) and len(e) >= 2:
+                    pos = e[0]
+                    note = e[1]
+                    length = e[2] if len(e) > 2 else 1
+                    fade_in = e[3] if len(e) > 3 else 0
+                    fade_out = e[4] if len(e) > 4 else 0
+                    normalized.append([pos, note, length, fade_in, fade_out])
+                else:
+                    normalized.append(e)
+            return normalized
         # main_a from base
         main_a = sections["main_a"]
         main_a["drums"]["kick"] = pad_pat(style.get("kick", ""), length)
@@ -1502,13 +1516,124 @@ class App:
                     sec_data = self.style_editor_data["sections"][sec]
                     bass_list = sec_data.get("bass", [])
                     midi_note = 36 + note_idx
-                    # toggle note at position
-                    existing = [e for e in bass_list if e[0] == idx and e[1] == midi_note]
-                    if existing:
-                        sec_data["bass"] = [e for e in bass_list if not (e[0] == idx and e[1] == midi_note)]
+                    hit_note = None
+                    hit_type = None
+                    hit_entry = None
+                    for e in bass_list:
+                        pos_n = e[0]
+                        note_n = e[1]
+                        length_n = e[2] if len(e) > 2 else 1
+                        fade_in = e[3] if len(e) > 3 else 0
+                        fade_out = e[4] if len(e) > 4 else 0
+                        if note_n != midi_note:
+                            continue
+                        bar_x = grid_x + pos_n * step_w + 2
+                        bar_y = grid_y + note_idx * note_h + 2
+                        bar_w = step_w * min(length_n, steps - pos_n) - 4
+                        bar_h = note_h - 4
+                        bar_rect = pygame.Rect(bar_x, bar_y, bar_w, bar_h)
+                        if bar_rect.collidepoint(pos):
+                            handle_w, handle_h = 8, 10
+                            in_handle_rect = pygame.Rect(bar_x - handle_w//2, bar_y + bar_h//2 - handle_h//2, handle_w, handle_h)
+                            out_handle_rect = pygame.Rect(bar_x + bar_w - handle_w//2, bar_y + bar_h//2 - handle_h//2, handle_w, handle_h)
+                            if in_handle_rect.collidepoint(pos):
+                                hit_note = e
+                                hit_type = "fade_in"
+                                hit_entry = e
+                                break
+                            if out_handle_rect.collidepoint(pos):
+                                hit_note = e
+                                hit_type = "fade_out"
+                                hit_entry = e
+                                break
+                            hit_note = e
+                            hit_type = "bar"
+                            hit_entry = e
+                            break
+                    if hit_note:
+                        if hit_type == "fade_in":
+                            self._style_editor_bass_fade_drag = {"entry": hit_entry, "type": "fade_in"}
+                        elif hit_type == "fade_out":
+                            self._style_editor_bass_fade_drag = {"entry": hit_entry, "type": "fade_out"}
+                        else:
+                            start_pos = hit_entry[0]
+                            new_bass = [e for e in bass_list if not (e is hit_entry)]
+                            sec_data["bass"] = new_bass
+                            self._style_editor_bass_drag = {"pos": start_pos, "note": midi_note}
+                            sec_data.setdefault("bass", []).append([start_pos, midi_note, 1, 0, 0])
                     else:
-                        sec_data.setdefault("bass", []).append([idx, midi_note, 1])
+                        sec_data.setdefault("bass", [])
+                        sec_data["bass"] = [e for e in sec_data["bass"] if not (e[0] == idx and e[1] == midi_note)]
+                        sec_data["bass"].append([idx, midi_note, 1, 0, 0])
+                        self._style_editor_bass_drag = {"pos": idx, "note": midi_note}
                     self._update_ui()
+
+    def _style_editor_mouse_move(self, pos):
+        if self.style_editor_instrument_tab != "bass" or not self.style_editor_open:
+            return
+        fade_drag = self._style_editor_bass_fade_drag
+        if fade_drag:
+            grid_x, grid_y, step_w, note_h = self._style_editor_grid_origin
+            entry = fade_drag["entry"]
+            typ = fade_drag["type"]
+            pos_n = entry[0]
+            note_n = entry[1]
+            length_n = entry[2] if len(entry) > 2 else 1
+            note_idx = note_n - 36
+            if not (0 <= note_idx < 16):
+                return
+            bar_x = grid_x + pos_n * step_w + 2
+            bar_w = step_w * min(length_n, self.style_editor_data["len"] - pos_n) - 4
+            if typ == "fade_in":
+                rel = max(0, pos[0] - bar_x)
+                fade_steps = max(0, min(length_n, int(rel / step_w)))
+                if len(entry) < 5:
+                    entry.extend([0, 0])
+                entry[3] = fade_steps
+            else:
+                rel_right = max(0, bar_x + bar_w - pos[0])
+                fade_steps = max(0, min(length_n, int(rel_right / step_w)))
+                if len(entry) < 5:
+                    entry.extend([0, 0])
+                entry[4] = fade_steps
+            self._update_ui()
+            return
+        drag = self._style_editor_bass_drag
+        if not drag:
+            return
+        grid_x, grid_y, step_w, note_h = self._style_editor_grid_origin
+        rel_x = pos[0] - grid_x
+        rel_y = pos[1] - grid_y
+        idx = int(rel_x // step_w)
+        note_idx = int(rel_y // note_h)
+        steps = self.style_editor_data["len"]
+        note_count = 16
+        if not (0 <= note_idx < note_count):
+            return
+        midi_note = 36 + note_idx
+        sec = self.style_editor_section
+        sec_data = self.style_editor_data["sections"][sec]
+        bass_list = sec_data.get("bass", [])
+        start_pos = drag["pos"]
+        start_note = drag["note"]
+        if midi_note != start_note:
+            self._style_editor_bass_drag = None
+            self._update_ui()
+            return
+        new_len = max(1, idx - start_pos + 1)
+        max_len = steps - start_pos
+        new_len = max(1, min(new_len, max_len))
+        new_bass = [e for e in bass_list if not (e[0] == start_pos and e[1] == start_note)]
+        new_bass.append([start_pos, start_note, new_len, 0, 0])
+        sec_data["bass"] = new_bass
+        self._update_ui()
+
+    def _style_editor_mouse_up(self, pos):
+        if self._style_editor_bass_drag:
+            self._style_editor_bass_drag = None
+        if self._style_editor_bass_fade_drag:
+            self._style_editor_bass_fade_drag = None
+        self._update_ui()
 
     def _close_style_editor(self):
         self.style_editor_open = False
@@ -2066,6 +2191,10 @@ class App:
         elif self.style_editor_open:
             if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 self._style_editor_mouse_down(e.pos)
+            elif e.type == pygame.MOUSEMOTION:
+                self._style_editor_mouse_move(e.pos)
+            elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
+                self._style_editor_mouse_up(e.pos)
             return
         elif self.plugin_editor_open:
             if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
@@ -2670,19 +2799,52 @@ class App:
                 ny = grid_y + n * note_h
                 name = note_names[n] if n < len(note_names) else str(n)
                 self.text(name, 10, "#98989D", True, (x+40, ny + note_h//2))
-            # draw grid
+            # draw grid background
             for i in range(steps):
                 for n in range(note_count):
                     r = pygame.Rect(grid_x + i*step_w, grid_y + n*note_h, step_w-4, note_h-4)
                     pygame.draw.rect(sc, "#2C2C2E", r, border_radius=4)
                     pygame.draw.rect(sc, "#48484A", r, 1, border_radius=4)
-                    # check note presence
-                    bass_list = sec_data.get("bass", [])
-                    midi_note = 36 + n
-                    # simple toggle by pos/note
-                    active = any(pos == i and note == midi_note for pos, note, length in bass_list if length > 0)
-                    if active:
-                        pygame.draw.rect(sc, "#0A84FF", r, border_radius=4)
+            # draw bass notes as bars with length and fade
+            bass_list = sec_data.get("bass", [])
+            for pos, note, length, fade_in, fade_out in bass_list:
+                if length <= 0:
+                    continue
+                note_idx = note - 36
+                if not (0 <= note_idx < note_count):
+                    continue
+                if not (0 <= pos < steps):
+                    continue
+                bar_w = step_w * min(length, steps - pos) - 4
+                if bar_w <= 0:
+                    continue
+                bar_x = grid_x + pos * step_w + 2
+                bar_y = grid_y + note_idx * note_h + 2
+                bar_h = note_h - 4
+                # main bar
+                bar_rect = pygame.Rect(bar_x, bar_y, bar_w, bar_h)
+                pygame.draw.rect(sc, "#0A84FF", bar_rect, border_radius=4)
+                # fade in/out visual shading
+                if fade_in > 0:
+                    fade_w = min(bar_w, int(step_w * fade_in))
+                    fade_rect = pygame.Rect(bar_x, bar_y, fade_w, bar_h)
+                    s = pygame.Surface((fade_w, bar_h), pygame.SRCALPHA)
+                    s.fill((10, 132, 255, 120))
+                    sc.blit(s, (bar_x, bar_y))
+                if fade_out > 0:
+                    fade_w = min(bar_w, int(step_w * fade_out))
+                    fade_rect = pygame.Rect(bar_x + bar_w - fade_w, bar_y, fade_w, bar_h)
+                    s = pygame.Surface((fade_w, bar_h), pygame.SRCALPHA)
+                    s.fill((10, 132, 255, 120))
+                    sc.blit(s, (bar_x + bar_w - fade_w, bar_y))
+                # border
+                pygame.draw.rect(sc, "#7AAAFF", bar_rect, 1, border_radius=4)
+                # fade handles
+                handle_w, handle_h = 8, 10
+                in_hx = bar_x + 2
+                out_hx = bar_x + bar_w - 2
+                pygame.draw.rect(sc, "#FFFFFF", pygame.Rect(in_hx - handle_w//2, bar_y + bar_h//2 - handle_h//2, handle_w, handle_h), border_radius=2)
+                pygame.draw.rect(sc, "#FFFFFF", pygame.Rect(out_hx - handle_w//2, bar_y + bar_h//2 - handle_h//2, handle_w, handle_h), border_radius=2)
             self._style_editor_grid_rect = pygame.Rect(grid_x, grid_y, grid_w, grid_h)
             self._style_editor_grid_origin = (grid_x, grid_y, step_w, note_h)
             # playback line

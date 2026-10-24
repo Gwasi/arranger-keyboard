@@ -153,7 +153,7 @@ class Engine:
     # ------------------------------------------------------------------
     def _start(self, intro):
         self.sec = "I" if intro else self.main
-        self.intro_left = 2
+        self.intro_left = 1
         self.step = 0
         self.pend = None
         self.next_t = time.perf_counter() + 0.08
@@ -432,7 +432,7 @@ class Engine:
             if self.sec in ("A", "B"):
                 self.main = self.sec
             if self.sec == "I":
-                self.intro_left = 2
+                self.intro_left = 1
             self.pend = None
             self.crash_next = True
 
@@ -469,8 +469,11 @@ class Engine:
                 stop_timed(voice)
         for part, item, remaining in jobs:
             if part == "bass":
-                self._bass(self.chord, item["offset"], remaining,
-                           item["vel"])
+                offset = item["offset"]
+                if isinstance(offset, int) and offset >= 24:
+                    self._play_bass_midi(offset, remaining, vel=item["vel"])
+                else:
+                    self._bass(self.chord, offset, remaining, item["vel"])
             else:
                 self._comp(self.chord, remaining, item["voice"],
                            item["vel"])
@@ -559,9 +562,44 @@ class Engine:
                 self._drum("openhat", 0.8, True)
 
         if self.acmp and self.chord and not fill:
-            for pos, offset, dur in P.get("bass", ()):
-                if pos == s:
-                    bdur = dur * sp
+            for bass_entry in P.get("bass", ()):
+                # support [pos, midi/length?, dur] or [pos, note, length, fade_in, fade_out]
+                if len(bass_entry) < 3:
+                    continue
+                pos, note_or_off = bass_entry[0], bass_entry[1]
+                if pos != s:
+                    continue
+                # determine if entry uses midi note or offset
+                # midi notes are >= 24 typical bass range; offsets are small ints or 'T'
+                midi_note = None
+                fade_in = 0
+                fade_out = 0
+                if len(bass_entry) >= 3:
+                    # check if third element is length or dur
+                    # For pattern playback we need dur for this step; original format is [pos, offset, dur]
+                    # New editor format is [pos, midi, length, fade_in, fade_out] where length is steps
+                    # We'll treat note as midi if >= 24 else offset
+                    if isinstance(note_or_off, int) and note_or_off >= 24:
+                        midi_note = note_or_off
+                        dur_steps = bass_entry[2] if len(bass_entry) > 2 else 1
+                        fade_in = bass_entry[3] if len(bass_entry) > 3 else 0
+                        fade_out = bass_entry[4] if len(bass_entry) > 4 else 0
+                    else:
+                        # legacy offset format
+                        offset = note_or_off
+                        dur_steps = bass_entry[2] if len(bass_entry) > 2 else 1
+                        midi_note = None
+                        fade_in = 0
+                        fade_out = 0
+                else:
+                    continue
+                bdur = dur_steps * sp
+                # default to 0.05 if very short
+                bdur = max(0.05, bdur)
+                if midi_note is not None:
+                    self._play_bass_midi(midi_note, bdur, fade_in, fade_out)
+                    self._mark_active("bass", "bass", midi_note, 0.5, bdur)
+                else:
                     self._bass(self.chord, offset, bdur)
                     self._mark_active("bass", "bass", offset, 0.5, bdur)
             if self._on(P.get("comp"), s):
@@ -588,6 +626,23 @@ class Engine:
                     vel = P.get("note_vel", S.get("note_vel", 0.22))
                     self._piano_note(self.chord, degree, dur * sp,
                                      voice, vel)
+
+    def _play_bass_midi(self, midi_note, dur, fade_in=0, fade_out=0, vel=0.5):
+        # Simulate fade with velocity ramps by splitting duration into attack/sustain/release
+        gain = self._style_gain()
+        if gain <= 0.0:
+            return
+        midi_note = midi_note + self.transpose
+        vel = self._gain_velocity(vel, gain)
+        # Simple velocity ramp simulation
+        # If fade_in or fade_out >0, reduce average velocity slightly
+        # More accurate simulation would schedule segments; keep simple for now
+        if fade_in > 0 or fade_out > 0:
+            # Scale velocity by a factor based on fade lengths
+            # Assume fade steps are in 16th notes
+            fade_factor = 1.0 - 0.3 * (fade_in + fade_out) / max(1, (dur * 4 * self.tempo / 60)) if dur > 0 else 1.0
+            vel = max(0.1, min(1.0, vel * max(0.3, fade_factor)))
+        self.synth.play("bass", midi_note, max(0.05, dur), vel)
 
     def _bass(self, chord, offset, dur, vel=0.5):
         root, typ = chord
