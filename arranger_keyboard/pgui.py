@@ -1102,9 +1102,9 @@ class App:
     def _list_layout(kind):
         if kind == "style":
             return (pygame.Rect(48, 68, 624, 216), 60, 110,
-                    4, 146, 74, 6, 12, 2)
-        return (pygame.Rect(48, 68, 624, 500), 60, 108,
-                3, 190, 60, 6, 8, 6)
+                    3, 180, 70, 8, 12, 2)
+        return (pygame.Rect(48, 68, 624, 300), 60, 110,
+                3, 180, 70, 8, 12, 2)
 
     def _list_items(self):
         if self.list_overlay == "style":
@@ -1913,11 +1913,26 @@ class App:
             if self._list_back_rect().collidepoint(pos):
                 self._close_list()
                 return
+            layout = self._list_layout(self.list_overlay)
+            box = layout[0]
+            nav_left_rect = pygame.Rect(box.left + 20, box.top + 10, 24, 24)
+            nav_right_rect = pygame.Rect(box.right - 44, box.top + 10, 24, 24)
+            if nav_left_rect.collidepoint(pos):
+                if self.list_scroll > 0:
+                    self.list_scroll = max(0, self.list_scroll - self.list_visible_rows)
+                    self._refresh_list_hits()
+                return
+            if nav_right_rect.collidepoint(pos):
+                max_scroll = max(0, self.list_rows - self.list_visible_rows)
+                if self.list_scroll < max_scroll:
+                    self.list_scroll = min(max_scroll, self.list_scroll + self.list_visible_rows)
+                    self._refresh_list_hits()
+                return
             for rect, value, _ in self.list_hits:
                 if rect.collidepoint(pos):
                     self._choose_list(value)
                     return
-            if not self._list_layout(self.list_overlay)[0].collidepoint(pos):
+            if not box.collidepoint(pos):
                 self._close_list()
             return
         if self._sidebar_toggle_rect().collidepoint(pos):
@@ -2214,6 +2229,23 @@ class App:
         title = "SELECT STYLE" if kind == "style" else "SELECT VOICE OR PLUGIN"
         self.text(title, 12, "#dff9ff", True, (62, 78))
         mouse = pygame.mouse.get_pos()
+        # navigation buttons
+        nav_left_rect = pygame.Rect(box.left + 20, box.top + 10, 24, 24)
+        nav_right_rect = pygame.Rect(box.right - 44, box.top + 10, 24, 24)
+        items_total = len(self._list_items())
+        cols = layout[3]
+        visible_items = cols * self.list_visible_rows
+        has_more = items_total > visible_items
+        left_enabled = self.list_scroll > 0
+        right_enabled = self.list_rows > self.list_visible_rows and self.list_scroll < (self.list_rows - self.list_visible_rows)
+        for btn_rect, label in ((nav_left_rect, "<"), (nav_right_rect, ">")):
+            hot = btn_rect.collidepoint(mouse)
+            fill = "#123442" if hot and (left_enabled if btn_rect is nav_left_rect else right_enabled) else "#0a202b"
+            edge = "#3fb6ff" if hot and (left_enabled if btn_rect is nav_left_rect else right_enabled) else "#2f657b"
+            ink = "#dff9ff" if hot and (left_enabled if btn_rect is nav_left_rect else right_enabled) else "#89b4c4"
+            pygame.draw.rect(sc, fill, btn_rect, border_radius=4)
+            pygame.draw.rect(sc, edge, btn_rect, 1, border_radius=4)
+            self.text(label, 12, ink, True, (btn_rect.centerx, btn_rect.centery))
         back = self._list_back_rect()
         back_hot = back.collidepoint(mouse)
         back_fill = "#123442" if back_hot else "#0a202b"
@@ -2527,35 +2559,39 @@ class App:
         w, h = APP_W, APP_H
         x, y = 0, 0
         rect = pygame.Rect(x, y, w, h)
-        pygame.draw.rect(sc, "#0f131a", rect)
-        pygame.draw.rect(sc, "#3a3f4b", rect, 2)
-        self.text("STYLE EDITOR", 20, COL_TX, True, (x+24, y+24))
-        self.text("Name:", 14, COL_MUTED, True, (x+40, y+72))
+        pygame.draw.rect(sc, "#1C1C1E", rect)
+        pygame.draw.rect(sc, "#38383A", rect, 2, border_radius=16)
+        self.text("STYLE EDITOR", 20, "#FFFFFF", True, (x+24, y+24))
+        self.text("Name:", 14, "#98989D", True, (x+40, y+72))
         name_rect = pygame.Rect(x+120, y+60, 320, 28)
-        pygame.draw.rect(sc, "#1b2028", name_rect, border_radius=4)
-        pygame.draw.rect(sc, "#3a3f4b", name_rect, 1, border_radius=4)
-        self.text(self.style_editor_data["name"], 16, COL_TX, True, (name_rect.x+8, name_rect.centery))
+        pygame.draw.rect(sc, "#2C2C2E", name_rect, border_radius=8)
+        pygame.draw.rect(sc, "#48484A", name_rect, 1, border_radius=8)
+        self.text(self.style_editor_data["name"], 16, "#FFFFFF", True, (name_rect.x+8, name_rect.centery))
         self._style_editor_name_rect = name_rect
         # section buttons
         sections = ["intro","main_a","main_b","fill","ending"]
         sec_btns = []
         for i, sec in enumerate(sections):
-            btn = pygame.Rect(x+40 + i*110, y+180, 100, 28)
-            color = COL_ACCENT if sec == self.style_editor_section else "#2b2f39"
-            pygame.draw.rect(sc, color, btn)
-            pygame.draw.rect(sc, "#3a3f4b", btn, 1)
-            self.text(sec.upper(), 12, "#000000" if sec == self.style_editor_section else COL_TX, True, (btn.centerx, btn.centery))
+            btn = pygame.Rect(x+40 + i*110, y+180, 100, 32)
+            active = sec == self.style_editor_section
+            color = "#0A84FF" if active else "#2C2C2E"
+            pygame.draw.rect(sc, color, btn, border_radius=8)
+            pygame.draw.rect(sc, "#48484A" if not active else "#0A84FF", btn, 1, border_radius=8)
+            txt_color = "#FFFFFF" if active else "#E5E5EA"
+            self.text(sec.upper(), 12, txt_color, True, (btn.centerx, btn.centery))
             sec_btns.append((btn, sec))
         self._style_editor_section_rects = sec_btns
         # instrument tabs
         instr_tabs = ["drums","bass"]
         instr_btns = []
         for i, tab in enumerate(instr_tabs):
-            btn = pygame.Rect(x+40 + i*110, y+140, 100, 28)
-            color = COL_ACCENT if tab == self.style_editor_instrument_tab else "#2b2f39"
-            pygame.draw.rect(sc, color, btn)
-            pygame.draw.rect(sc, "#3a3f4b", btn, 1)
-            self.text(tab.upper(), 12, "#000000" if tab == self.style_editor_instrument_tab else COL_TX, True, (btn.centerx, btn.centery))
+            btn = pygame.Rect(x+40 + i*110, y+140, 100, 32)
+            active = tab == self.style_editor_instrument_tab
+            color = "#0A84FF" if active else "#2C2C2E"
+            pygame.draw.rect(sc, color, btn, border_radius=8)
+            pygame.draw.rect(sc, "#48484A" if not active else "#0A84FF", btn, 1, border_radius=8)
+            txt_color = "#FFFFFF" if active else "#E5E5EA"
+            self.text(tab.upper(), 12, txt_color, True, (btn.centerx, btn.centery))
             instr_btns.append((btn, tab))
         self._style_editor_instrument_tab_rects = instr_btns
         # DAW-style multi-track grid
@@ -2578,7 +2614,7 @@ class App:
             # draw track labels
             for ti, (label, _, _) in enumerate(tracks):
                 ty = grid_y + ti * (step_h + 4)
-                self.text(label, 12, COL_TX, True, (x+40, ty + step_h//2))
+                self.text(label, 12, "#E5E5EA", True, (x+40, ty + step_h//2))
             # draw grid for each track
             for ti, (label, group, instr) in enumerate(tracks):
                 ty = grid_y + ti * (step_h + 4)
@@ -2601,13 +2637,13 @@ class App:
                     r = pygame.Rect(grid_x + i*step_w, ty, step_w-4, step_h-4)
                     active = i < len(pat) and pat[i] == "x"
                     is_selected = instr == self.style_editor_instrument
-                    fill = "#3fb6ff" if active else "#2b2f39"
+                    fill = "#0A84FF" if active else "#2C2C2E"
+                    pygame.draw.rect(sc, fill, r, border_radius=4)
+                    pygame.draw.rect(sc, "#48484A", r, 1, border_radius=4)
                     if is_selected:
-                        pygame.draw.rect(sc, "#5a6a80", r, 2)
-                    pygame.draw.rect(sc, fill, r)
-                    pygame.draw.rect(sc, "#3a3f4b", r, 1)
+                        pygame.draw.rect(sc, "#0A84FF", r, 2, border_radius=4)
                     if ti == 0:
-                        self.text(str(i+1), 9, COL_MUTED, True, (r.centerx, r.centery))
+                        self.text(str(i+1), 9, "#98989D", True, (r.centerx, r.centery))
             num_tracks = len(tracks)
             grid_h = num_tracks * (step_h + 4) - 4
             self._style_editor_grid_rect = pygame.Rect(grid_x, grid_y, step_w*steps, grid_h)
@@ -2619,7 +2655,7 @@ class App:
                 line_x = grid_x + play_step * step_w + step_w // 2
                 for ti in range(len(tracks)):
                     ty = grid_y + ti * (step_h + 4)
-                    pygame.draw.line(sc, COL_ACCENT, (line_x, ty-4), (line_x, ty+step_h+4), 2)
+                    pygame.draw.line(sc, "#0A84FF", (line_x, ty-4), (line_x, ty+step_h+4), 2)
         elif self.style_editor_instrument_tab == "bass":
             # piano roll for bass
             note_count = 16
@@ -2633,20 +2669,20 @@ class App:
             for n in range(note_count):
                 ny = grid_y + n * note_h
                 name = note_names[n] if n < len(note_names) else str(n)
-                self.text(name, 10, COL_MUTED, True, (x+40, ny + note_h//2))
+                self.text(name, 10, "#98989D", True, (x+40, ny + note_h//2))
             # draw grid
             for i in range(steps):
                 for n in range(note_count):
                     r = pygame.Rect(grid_x + i*step_w, grid_y + n*note_h, step_w-4, note_h-4)
-                    pygame.draw.rect(sc, "#2b2f39", r)
-                    pygame.draw.rect(sc, "#3a3f4b", r, 1)
+                    pygame.draw.rect(sc, "#2C2C2E", r, border_radius=4)
+                    pygame.draw.rect(sc, "#48484A", r, 1, border_radius=4)
                     # check note presence
                     bass_list = sec_data.get("bass", [])
                     midi_note = 36 + n
                     # simple toggle by pos/note
                     active = any(pos == i and note == midi_note for pos, note, length in bass_list if length > 0)
                     if active:
-                        pygame.draw.rect(sc, "#3fb6ff", r)
+                        pygame.draw.rect(sc, "#0A84FF", r, border_radius=4)
             self._style_editor_grid_rect = pygame.Rect(grid_x, grid_y, grid_w, grid_h)
             self._style_editor_grid_origin = (grid_x, grid_y, step_w, note_h)
             # playback line
@@ -2654,20 +2690,20 @@ class App:
                 ticks = pygame.time.get_ticks()
                 play_step = (ticks // 400) % steps
                 line_x = grid_x + play_step * step_w + step_w // 2
-                pygame.draw.line(sc, COL_ACCENT, (line_x, grid_y-4), (line_x, grid_y+grid_h+4), 2)
-        self.text("Click steps to toggle. SAVE stores to user styles library.", 12, COL_MUTED, False, (x+40, y+260))
+                pygame.draw.line(sc, "#0A84FF", (line_x, grid_y-4), (line_x, grid_y+grid_h+4), 2)
+        self.text("Click steps to toggle. SAVE stores to user styles library.", 12, "#98989D", False, (x+40, y+260))
         test_rect = pygame.Rect(x+320, y+h-64, 110, 36)
         save_rect = pygame.Rect(x+560, y+h-64, 110, 36)
         cancel_rect = pygame.Rect(x+680, y+h-64, 110, 36)
         delete_rect = pygame.Rect(x+440, y+h-64, 110, 36)
-        pygame.draw.rect(sc, "#2b6a5a", test_rect)
-        pygame.draw.rect(sc, COL_ACCENT, save_rect)
-        pygame.draw.rect(sc, "#3a3f4b", cancel_rect)
-        pygame.draw.rect(sc, "#5a1a1a", delete_rect)
-        self.text("TEST", 14, "#cfffec", True, (test_rect.centerx, test_rect.centery))
-        self.text("SAVE", 14, "#000000", True, (save_rect.centerx, save_rect.centery))
-        self.text("CANCEL", 14, COL_TX, True, (cancel_rect.centerx, cancel_rect.centery))
-        self.text("DELETE", 14, "#ff6b6b", True, (delete_rect.centerx, delete_rect.centery))
+        pygame.draw.rect(sc, "#2C2C2E", test_rect, border_radius=10)
+        pygame.draw.rect(sc, "#0A84FF", save_rect, border_radius=10)
+        pygame.draw.rect(sc, "#2C2C2E", cancel_rect, border_radius=10)
+        pygame.draw.rect(sc, "#3A3A3C", delete_rect, border_radius=10)
+        self.text("TEST", 14, "#E5E5EA", True, (test_rect.centerx, test_rect.centery))
+        self.text("SAVE", 14, "#FFFFFF", True, (save_rect.centerx, save_rect.centery))
+        self.text("CANCEL", 14, "#E5E5EA", True, (cancel_rect.centerx, cancel_rect.centery))
+        self.text("DELETE", 14, "#FF3B30", True, (delete_rect.centerx, delete_rect.centery))
         self._style_editor_test_rect = test_rect
         self._style_editor_save_rect = save_rect
         self._style_editor_cancel_rect = cancel_rect
