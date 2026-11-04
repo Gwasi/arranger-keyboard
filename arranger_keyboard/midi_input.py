@@ -13,11 +13,12 @@ class MidiInput:
     plugged in after the app has started.
     """
 
-    def __init__(self, note_on, note_off, sustain=None, all_notes_off=None):
+    def __init__(self, note_on, note_off, sustain=None, all_notes_off=None, cc_callback=None):
         self._note_on = note_on
         self._note_off = note_off
         self._sustain = sustain
         self._all_off = all_notes_off
+        self._cc = cc_callback
         self.device = None
         self.name = ""
         self.status = "MIDI: none"
@@ -90,6 +91,9 @@ class MidiInput:
             elif data1 in (120, 123):
                 if self._all_off is not None:
                     self._all_off()
+            else:
+                if self._cc is not None:
+                    self._cc(data1, data2)
 
     def poll(self):
         if self.device is None:

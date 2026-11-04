@@ -1,8 +1,8 @@
 """Musical constants, chord tables and style patterns."""
 
 SR = 44100
-SPLIT = 48
-KEY_LOW = 29
+SPLIT = 51
+KEY_LOW = 36
 KEY_HIGH = 84
 
 NOTE_NAMES = "C C# D D# E F F# G G# A A# B".split()

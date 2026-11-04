@@ -1,18 +1,12 @@
 .DS_Store
-build/
-dist/
 *.pyc
 __pycache__/
-.AdBlockBrowser-*
-AdBlockBrowser/
-ArrangerKeyboardPad/
-Cleaner/
-ExternalDisplay/
-Glasslayer/
-InternetDownloadManager/
-Lisu-Ngo/
-RedAlert2-Mac/
-lisu-keyboard-extension/
-myanmar-live-news.html
-resume.html
-suno-mv/
+*.log
+
+# Build output
+build/
+dist/
+.build/
+
+# Local secrets / machine-specific state
+.webui_secret_key

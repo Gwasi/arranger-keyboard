@@ -302,7 +302,8 @@ class App:
         self.harmony_toggle = pygame.Rect(598, 106, 64, 18)
         self.midi_notes = set()
         self.midi = MidiInput(self._midi_note_on, self._midi_note_off,
-                              self._midi_sustain, self._midi_all_off)
+                              self._midi_sustain, self._midi_all_off,
+                              self._midi_cc)
 
         self.bg = grad_surface(APP_W, APP_H, "#1a1e27", "#0c0e12")
         self.scrim = pygame.Surface((APP_W, APP_H), pygame.SRCALPHA)
@@ -332,7 +333,11 @@ class App:
         self.param_hitboxes = {}
         for key, x, label in (("tempo", 58, "TEMPO"),
                               ("volume", 222, "VOLUME"),
-                              ("transpose", 386, "TRANSPOSE")):
+                              ("transpose", 386, "TRANSPOSE"),
+                              ("melody_vol", 480, "MELODY"),
+                              ("comp_vol", 620, "COMP"),
+                              ("pad_vol", 760, "PAD"),
+                              ("bass_vol", 900, "BASS")):
             label_w = self.text(label, 9, "#5f8fa5", True).get_width()
             value_x = x + label_w + 9
             self.param_fields.append((key, x, value_x, label))
@@ -341,15 +346,10 @@ class App:
         prefix = "CHORD CONTROL :"
         prefix_x = 58
         prefix_w = self.text(prefix, 9, "#5f8fa5", True).get_width()
-        two_x = prefix_x + prefix_w + 8
-        two_w = self.text("TWO-KEY", 9, "#ffffff", True).get_width()
-        sep_x = two_x + two_w + 8
-        sep_w = self.text("|", 9, "#5f8fa5", True).get_width()
-        single_x = sep_x + sep_w + 8
+        single_x = prefix_x + prefix_w + 8
         single_w = self.text("SINGLE FINGER", 9, "#ffffff", True).get_width()
-        self.mode_line = (prefix_x, two_x, sep_x, single_x)
+        self.mode_line = (prefix_x, single_x)
         self.mode_hits = {
-            "f": pygame.Rect(two_x - 4, 254, two_w + 8, 16),
             "s": pygame.Rect(single_x - 4, 254, single_w + 8, 16),
         }
         self.btn_acmp = Button(self, (x0, 144, 88, 48), "ACMP",
@@ -406,6 +406,14 @@ class App:
                                        fmt=lambda v: "%d%%" % v)
         self.transpose_ctl = NumericField("TRANSPOSE", -12, 12, 0,
                                           fmt=lambda v: "%+d" % v)
+        self.melody_vol_ctl = NumericField("MELODY", 0, 100, 100,
+                                           fmt=lambda v: "%d%%" % v)
+        self.comp_vol_ctl = NumericField("COMP", 0, 100, 100,
+                                         fmt=lambda v: "%d%%" % v)
+        self.pad_vol_ctl = NumericField("PAD", 0, 100, 100,
+                                        fmt=lambda v: "%d%%" % v)
+        self.bass_vol_ctl = NumericField("BASS", 0, 100, 100,
+                                         fmt=lambda v: "%d%%" % v)
 
     # ------------------------------------------------------------------
     def key_surface(self, midi, black, on, w, h, label=None, split=False):
@@ -1063,6 +1071,10 @@ class App:
             "hint": hint, "tempo": self.tempo_ctl.fmt(s["tempo"]),
             "volume": self.volume_ctl.fmt(self.volume_ctl.value),
             "transpose": self.transpose_ctl.fmt(s["transpose"]),
+            "melody_vol": self.melody_vol_ctl.fmt(self.melody_vol_ctl.value),
+            "comp_vol": self.comp_vol_ctl.fmt(self.comp_vol_ctl.value),
+            "pad_vol": self.pad_vol_ctl.fmt(self.pad_vol_ctl.value),
+            "bass_vol": self.bass_vol_ctl.fmt(self.bass_vol_ctl.value),
             "section": section,
             "voice": s.get("voice_label", self.engine.voice_label(s["voice"])),
         }
@@ -1943,6 +1955,22 @@ class App:
             self.engine.panic_note(midi)
         self._update_ui()
 
+    def _midi_cc(self, cc, value):
+        if value < 64:
+            return
+        if cc == 20:
+            self._ending()
+        elif cc == 21:
+            self._start()
+        elif cc == 22:
+            self._sync()
+        elif cc == 24:
+            self._fill()
+        elif cc == 25:
+            self._main("A")
+        elif cc == 26:
+            self._main("B")
+
     def _toggle_harmony(self):
         self.harmony = not self.harmony
         self.engine.set_harmony(self.harmony)
@@ -1957,7 +1985,11 @@ class App:
     def _param_value(self, key):
         return {"tempo": self.tempo_ctl.value,
                 "volume": self.volume_ctl.value,
-                "transpose": self.transpose_ctl.value}[key]
+                "transpose": self.transpose_ctl.value,
+                "melody_vol": self.melody_vol_ctl.value,
+                "comp_vol": self.comp_vol_ctl.value,
+                "pad_vol": self.pad_vol_ctl.value,
+                "bass_vol": self.bass_vol_ctl.value}[key]
 
     def _set_param_value(self, key, value):
         value = int(round(value))
@@ -1973,6 +2005,22 @@ class App:
             value = max(-12, min(12, value))
             self.transpose_ctl.set_value(value)
             self.engine.set_transpose(value)
+        elif key == "melody_vol":
+            value = max(0, min(100, value))
+            self.melody_vol_ctl.set_value(value)
+            self.engine.set_melody_volume(value / 100.0)
+        elif key == "comp_vol":
+            value = max(0, min(100, value))
+            self.comp_vol_ctl.set_value(value)
+            self.engine.set_comp_volume(value / 100.0)
+        elif key == "pad_vol":
+            value = max(0, min(100, value))
+            self.pad_vol_ctl.set_value(value)
+            self.engine.set_pad_volume(value / 100.0)
+        elif key == "bass_vol":
+            value = max(0, min(100, value))
+            self.bass_vol_ctl.set_value(value)
+            self.engine.set_bass_volume(value / 100.0)
         self._update_ui()
 
     def _begin_edit(self, key):
@@ -2328,21 +2376,15 @@ class App:
     def _draw_mode_choices(self, sc):
         mode = self.state["mode"]
         mouse = pygame.mouse.get_pos()
-        prefix_x, two_x, sep_x, single_x = self.mode_line
+        prefix_x, single_x = self.mode_line
         y = 258
         self.text("CHORD CONTROL :", 9, "#5f8fa5", True, (prefix_x, y))
-        self.text("|", 9, "#35576a", True, (sep_x, y))
-        for key, label, x in (("f", "TWO-KEY", two_x),
-                              ("s", "SINGLE FINGER", single_x)):
-            active = mode == key
-            hover = self.mode_hits[key].collidepoint(mouse)
-            color = "#8be9ff" if active else (
-                "#9fc7d8" if hover else "#5f8fa5")
-            surf = self.text(label, 9, color, True, (x, y))
-            if active:
-                pygame.draw.line(sc, "#3fb6ff",
-                                 (x, y + 12),
-                                 (x + surf.get_width(), y + 12), 1)
+        hover = self.mode_hits["s"].collidepoint(mouse)
+        color = "#8be9ff"
+        surf = self.text("SINGLE FINGER", 9, color, True, (single_x, y))
+        pygame.draw.line(sc, "#3fb6ff",
+                         (single_x, y + 12),
+                         (single_x + surf.get_width(), y + 12), 1)
 
     # ------------------------------------------------------------------
     @staticmethod
