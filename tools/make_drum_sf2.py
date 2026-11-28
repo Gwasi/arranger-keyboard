@@ -16,8 +16,8 @@ from sf2utils.sf2parse import Sf2File
 OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        "arranger_keyboard", "drumkits")
 
-# FluidR3 GM percussion presets: key -> (file name, program label)
-KITS = {
+# FluidR3 GM percussion presets: program -> (file name, program label)
+KITS_FLUID = {
     0: ("standard.sf2", "Standard"),
     8: ("room.sf2", "Room"),
     16: ("power.sf2", "Power"),
@@ -26,7 +26,17 @@ KITS = {
     32: ("jazz.sf2", "Jazz"),
     40: ("brush.sf2", "Brush"),
     48: ("orchestra.sf2", "Orchestra"),
+}
+
+# GeneralUser GS fills the gaps FluidR3 lacks (SFX, Dance, extra Standards,
+# 808/909 and the CM-64 retro kit).
+KITS_GU = {
+    1: ("standard2.sf2", "Standard 2"),
+    2: ("standard3.sf2", "Standard 3"),
+    25: ("808909.sf2", "808/909"),
+    26: ("dance.sf2", "Dance"),
     56: ("sfx.sf2", "SFX"),
+    127: ("cm64.sf2", "CM-64/32L"),
 }
 
 EOP_GEN = struct.pack("<HH", 0, 0)
@@ -102,8 +112,9 @@ def build(sf2, preset):
         shdrs.append(struct.pack(
             "<20sIIIIIBbHH", name16(sample.name), start, start + count,
             min(loop_start, start + count), min(loop_end, start + count),
-            int(sample.sample_rate), int(sample.original_pitch) & 0xFF,
-            int(sample.pitch_correction or 0) & 0xFF,
+            int(sample.sample_rate),
+            max(0, min(127, int(sample.original_pitch or 0))),
+            max(-128, min(127, int(sample.pitch_correction or 0))),
             int(sample.sample_link or 0), int(sample.sample_type or 1)))
     shdrs.append(struct.pack("<20sIIIIIBbHH", b"EOOP", len(smpl) // 2,
                              len(smpl) // 2, len(smpl) // 2,
@@ -176,6 +187,7 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: make_drum_sf2.py /path/to/FluidR3_GM.sf2")
     source = sys.argv[1]
+    kits = KITS_GU if "generaluser" in source.lower() else KITS_FLUID
     os.makedirs(OUT_DIR, exist_ok=True)
     with open(source, "rb") as handle:
         sf2 = Sf2File(handle)
@@ -183,9 +195,9 @@ def main():
         for preset in sf2.presets:
             bank = getattr(preset, "bank", None)
             program = getattr(preset, "preset", None)
-            if bank == 128 and program in KITS:
+            if bank == 128 and program in kits:
                 presets[program] = preset
-        for program, (filename, _label) in sorted(KITS.items()):
+        for program, (filename, _label) in sorted(kits.items()):
             preset = presets.get(program)
             if preset is None:
                 print("missing preset", program)

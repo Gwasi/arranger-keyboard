@@ -31,4 +31,17 @@ Original contributors acknowledged by Frank Wen: Suren M. Seron, Scott Hanan,
 Steve Aupperle, Chris Gillman, Alex Taubr, Chris Prola, Andrew Klenk,
 Winfried Hubbe, Dylan, Tim, Gort and Uros Katic.
 
-The extracts were generated with `tools/make_drum_sf2.py`.
+## GeneralUser GS extracts
+
+`standard2.sf2`, `standard3.sf2`, `808909.sf2`, `dance.sf2`, `sfx.sf2` and
+`cm64.sf2` are compact extracts from **GeneralUser GS** by S. Christian
+Collins (downloaded from the official GitHub mirror
+`mrbumpy409/GeneralUser-GS`).
+
+GeneralUser GS License v2.0 permits unrestricted use for private or commercial
+music creation, use in software projects, modification and redistribution. The
+author notes that some contained samples came from freely available banks and
+that exact origins are not fully documented; no restricted samples were known
+to the author.
+
+All extracts were generated with `tools/make_drum_sf2.py`.
