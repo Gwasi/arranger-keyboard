@@ -139,6 +139,21 @@ STYLES = [
     },
 ]
 
+# Drum set used by each built-in style (see drumsets.py for the catalog).
+_BUILTIN_DRUM_KITS = {
+    "8Beat Pop": "standard",
+    "Dance Pop": "dance-pop",
+    "Rock": "power",
+    "Bossa Nova": "jazz",
+    "Waltz": "orchestra",
+    "Pop Ballad": "brush",
+    "Slow Go Go": "jazz",
+    "Country": "country-pop",
+}
+for _style in STYLES:
+    _style.setdefault("drum_kit", _BUILTIN_DRUM_KITS.get(_style["name"],
+                                                         "standard"))
+
 VOICES = [("piano", "Piano"), ("ep", "E. Piano"), ("strings", "Strings"),
           ("organ", "Organ"), ("lead", "Synth Lead"),
           ("leadgtr", "Lead Guitar"),
@@ -159,19 +174,45 @@ COL_EDGE = "#3a3f4b"
 COL_TX = "#e7ecf3"
 COL_MUTED = "#9aa4b5"
 COL_ACCENT = "#3fb6ff"
-COL_LCD = "#0b1a24"
-COL_LCD_TX = "#7fd8ff"
+COL_LCD = "#b8e424"
+COL_LCD_TX = "#0c2405"
 COL_ORANGE = "#ff9900"
 
 # ---- user styles -------------------------------------------------------
 from pathlib import Path
 import json
+import sys
 USER_STYLES_PATH = Path.home() / "Library" / "Application Support" / "Arranger Keyboard" / "user_styles.json"
+
+
+def sample_path(filename):
+    """Locate a bundled audio sample in source or frozen builds."""
+    candidates = [Path(__file__).resolve().parent / "samples" / filename]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, Path(meipass) / "samples" / filename)
+    for path in candidates:
+        if path.exists():
+            return path
+    return None
+
+
+def drumkit_path(filename):
+    """Locate a bundled SF2 drum kit in source or frozen builds."""
+    candidates = [Path(__file__).resolve().parent / "drumkits" / filename]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, Path(meipass) / "drumkits" / filename)
+    for path in candidates:
+        if path.exists():
+            return path
+    return None
+
 
 def load_user_styles():
     try:
         if USER_STYLES_PATH.exists():
-            with open(USER_STYLES_PATH, "r") as f:
+            with open(USER_STYLES_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 return data if isinstance(data, list) else []
     except Exception:
@@ -181,13 +222,13 @@ def load_user_styles():
 def save_user_styles(styles):
     try:
         USER_STYLES_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(USER_STYLES_PATH, "w") as f:
-            json.dump(styles, f, indent=2)
+        with open(USER_STYLES_PATH, "w", encoding="utf-8") as f:
+            json.dump(styles, f, indent=2, ensure_ascii=False)
         return True
     except Exception:
         return False
 
 # Normalized style schema: sections with instruments
 # Sections: intro, main_a, main_b, fill, ending
-# Instruments: drums.kick/snare/hat/openhat/crash, bass, comp, pad, piano
+# Instruments: drums.kick/snare/rim/hat/openhat/crash, bass, comp, pad, piano
 NORMALIZED_SCHEMA_VERSION = 1

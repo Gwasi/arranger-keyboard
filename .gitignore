@@ -8,5 +8,14 @@ build/
 dist/
 .build/
 
+# Local virtualenv
+.venv/
+venv/
+
+# Stale in-package copies and archives (the real scripts are at the repo root)
+arranger_keyboard/build_macos.sh
+arranger_keyboard/desktop_launcher.py
+arranger_keyboard/files.zip
+
 # Local secrets / machine-specific state
 .webui_secret_key

@@ -4,7 +4,10 @@ import threading
 import time
 
 from core import (BLACK_PCS, CHORD_TYPES, KEY_LOW, NOTE_NAMES, SPLIT, STYLES,
-                  VOICES)
+                  TWO_KEY, VOICES, load_user_styles)
+from drumsets import DEFAULT_DRUM_SET
+
+NOTE_TRACKS = ("melody", "melody2", "phrase")
 
 
 class Engine:
@@ -21,6 +24,7 @@ class Engine:
         self.transpose = 0
         self.balance = 50
         self.melody_volume = 1.0
+        self.note_vols = dict((track, 1.0) for track in NOTE_TRACKS)
         self.comp_volume = 1.0
         self.pad_volume = 1.0
         self.bass_volume = 1.0
@@ -34,6 +38,7 @@ class Engine:
         self.pend = None
         self.waiting = None             # None | True | 'I'
         self.intro_left = 0
+        self.ending_left = 0
         self.step = 0
         self.beat = -1
         self.crash_next = True
@@ -79,7 +84,7 @@ class Engine:
             return None
         if n == 1:
             return (a[0] % 12, "M")
-        # single finger neighbour-key detection only
+        # 1) Single-finger neighbour-key detection (C + Bb = Cm, C + B = C7, C + Bb + B = Cm7)
         root = a[-1]
         lower = [k for k in a if k < root]
         if not lower:
@@ -104,18 +109,40 @@ class Engine:
             return (root % 12, "7")
         if lower_set == {nw, nb}:
             return (root % 12, "m7")
-        # fallback heuristic
+
+        # 2) Fingered chord matching for 3+ keys (triads, 7ths, sus, dim, aug, 6th)
+        if n >= 3:
+            pcs = sorted({k % 12 for k in a})
+            for cand_root in [k % 12 for k in a]:
+                rel = tuple(sorted((p - cand_root) % 12 for p in pcs))
+                for name, (_, iv) in CHORD_TYPES.items():
+                    if tuple(iv) == rel:
+                        return (cand_root, name)
+
+        # 3) Two-key interval detection (root on left + interval on right)
+        if n == 2:
+            diff = (a[1] - a[0]) % 12
+            if diff == 3:
+                return (a[0] % 12, "m")
+            if diff in TWO_KEY:
+                return (a[0] % 12, TWO_KEY[diff])
+
+        # Fallback heuristic
         bk = any((k % 12) in BLACK_PCS for k in lower)
         wk = any((k % 12) not in BLACK_PCS for k in lower)
         t = "m7" if (bk and wk) else "m" if bk else "7" if wk else "M"
         return (root % 12, t)
 
     def chord_label(self):
+        """Display the chord family as played (C, Cm, C7 ...).
+
+        Transpose only changes the sounding pitch; it never changes the name
+        shown on the LCD, so a C chord stays "C" at every transpose setting.
+        """
         if not self.chord:
             return "\u2013"
         root, typ = self.chord
-        root = (root + self.transpose) % 12
-        return NOTE_NAMES[root] + CHORD_TYPES[typ][0]
+        return NOTE_NAMES[root % 12] + CHORD_TYPES[typ][0]
 
     # ------------------------------------------------------------------
     def note_on(self, midi, velocity=0.5):
@@ -139,11 +166,12 @@ class Engine:
                 vel = velocity
                 if midi >= SPLIT:
                     vel = vel * self.melody_volume
-                for i, out in enumerate(outs):
-                    self.synth.play_live(
-                        voice, out,
-                        self._gain_velocity(
-                            vel * (0.62 if i else 1.0), gain))
+                if vel > 0.0:
+                    for i, out in enumerate(outs):
+                        self.synth.play_live(
+                            voice, out,
+                            self._gain_velocity(
+                                vel * (0.62 if i else 1.0), gain))
             return "note"
 
     def note_off(self, midi):
@@ -172,9 +200,18 @@ class Engine:
                     self.synth.panic_live(out)
 
     # ------------------------------------------------------------------
+    def _bars(self, key):
+        try:
+            return max(1, min(8, int(self.style.get(key, 1))))
+        except (TypeError, ValueError):
+            return 1
+
+    def _bass_voice(self):
+        return self.style.get("bass_voice") or "bass"
+
     def _start(self, intro):
         self.sec = "I" if intro else self.main
-        self.intro_left = 1
+        self.intro_left = self._bars("intro_bars")
         self.step = 0
         self.pend = None
         self.next_t = time.perf_counter() + 0.08
@@ -255,6 +292,61 @@ class Engine:
             self.tempo = STYLES[index]["bpm"]
             if self.step >= STYLES[index]["len"]:
                 self.step = 0
+            self._apply_drum_set()
+            self._apply_note_vols()
+            self._preload_voices()
+
+    def _apply_drum_set(self):
+        """Tell the synth which drum set the current style uses."""
+        setter = getattr(self.synth, "set_drum_set", None)
+        if setter is None:
+            return
+        key = self.style.get("drum_kit", DEFAULT_DRUM_SET)
+        try:
+            setter(key)
+        except Exception:
+            pass
+
+    def _preload_voices(self):
+        """Start plugin instruments a style uses before they are needed."""
+        ensure = getattr(self.synth, "ensure_instrument", None)
+        if ensure is None:
+            return
+        style = self.style
+        for voice in (style.get("comp_voice"), style.get("bass_voice"),
+                      style.get("pad_voice"), style.get("note_voice"),
+                      style.get("melody_voice"), style.get("melody2_voice"),
+                      style.get("phrase_voice")):
+            if voice:
+                try:
+                    ensure(voice)
+                except Exception:
+                    pass
+
+    def update_style_dict(self, style_dict):
+        """Swap the pattern data of the running style without a restart.
+
+        Used by the style editor so every edit can be heard immediately.
+        """
+        with self.lock:
+            self._custom_style = style_dict
+            if self.step >= style_dict.get("len", 16):
+                self.step = 0
+        self._apply_drum_set()
+        self._apply_note_vols()
+        self._preload_voices()
+
+    def play_now(self, intro=False):
+        """Start the style immediately, ignoring SYNC START."""
+        with self.lock:
+            if not self.running:
+                self._start(intro)
+
+    def audition_chord(self):
+        """Give the style a chord to play when no key is held."""
+        with self.lock:
+            if self.chord is None:
+                self.chord = (0, "M")
 
     def select_style_dict(self, style_dict):
         with self.lock:
@@ -266,6 +358,9 @@ class Engine:
             self.tempo = style_dict.get("bpm", 120)
             if self.step >= style_dict.get("len", 16):
                 self.step = 0
+            self._apply_drum_set()
+            self._apply_note_vols()
+            self._preload_voices()
 
     def restore(self, data):
         """Apply a saved song snapshot without starting playback."""
@@ -278,22 +373,33 @@ class Engine:
 
             index = data.get("style_index", 0)
             name = data.get("style_name")
+            matched_custom = None
             if name:
+                found_builtin = False
                 for i, style in enumerate(STYLES):
                     if style["name"] == name:
                         index = i
+                        found_builtin = True
                         break
+                if not found_builtin:
+                    for ustyle in load_user_styles():
+                        if ustyle.get("name") == name:
+                            matched_custom = ustyle
+                            break
             try:
                 index = int(index)
             except (TypeError, ValueError):
                 index = 0
             self.style_index = max(0, min(len(STYLES) - 1, index))
+            self._custom_style = matched_custom
+            self._apply_drum_set()
+            self._apply_note_vols()
 
             try:
                 self.tempo = max(50, min(200, int(data.get("tempo",
-                                                            self.tempo))))
+                                                            self.style.get("bpm", self.tempo)))))
             except (TypeError, ValueError):
-                self.tempo = STYLES[self.style_index]["bpm"]
+                self.tempo = self.style.get("bpm", 120)
 
             voice = data.get("voice")
             if voice in self.voice_labels:
@@ -359,6 +465,21 @@ class Engine:
         with self.lock:
             self.melody_volume = max(0.0, min(1.0, float(value)))
 
+    def set_note_track_volume(self, track, value):
+        if track not in NOTE_TRACKS:
+            return
+        with self.lock:
+            self.note_vols[track] = max(0.0, min(1.0, float(value)))
+
+    def _apply_note_vols(self):
+        raw = self.style.get("note_vols") or {}
+        for track in NOTE_TRACKS:
+            try:
+                value = max(0.0, min(1.0, float(raw.get(track, 1.0))))
+            except (TypeError, ValueError):
+                value = 1.0
+            self.note_vols[track] = value
+
     def set_comp_volume(self, value):
         with self.lock:
             self.comp_volume = max(0.0, min(1.0, float(value)))
@@ -384,6 +505,8 @@ class Engine:
         return max(0.0, min(1.0, velocity * (gain ** (1.0 / 0.65))))
 
     def _drum(self, name, vel=1.0, open_=False):
+        if vel <= 0.0:
+            return
         if name == "hat":
             vel *= 0.65
         elif name == "openhat":
@@ -392,6 +515,22 @@ class Engine:
         if gain > 0.0:
             self.synth.play_drum(
                 name, self._gain_velocity(vel, gain), open_)
+
+    @staticmethod
+    def _drum_vol(style, pattern, dk, legacy_key=None):
+        vols = style.get("drum_vols")
+        if isinstance(vols, dict) and dk in vols:
+            try:
+                return max(0.0, min(1.0, float(vols[dk])))
+            except (TypeError, ValueError):
+                pass
+        if legacy_key is not None:
+            val = pattern.get(legacy_key, style.get(legacy_key, 1.0))
+            try:
+                return max(0.0, min(1.0, float(val)))
+            except (TypeError, ValueError):
+                pass
+        return 1.0
 
     def set_mode(self, mode):
         with self.lock:
@@ -425,6 +564,10 @@ class Engine:
                 "voice_label": self.voice_label(self.melody_voice),
                 "harmony": self.harmony,
                 "balance": self.balance,
+                "melody_volume": self.melody_volume,
+                "comp_volume": self.comp_volume,
+                "pad_volume": self.pad_volume,
+                "bass_volume": self.bass_volume,
                 "held": set(self.held),
             }
 
@@ -457,7 +600,9 @@ class Engine:
 
     def _bar_end(self):
         if self.sec == "E":
-            self._stop()
+            self.ending_left -= 1
+            if self.ending_left <= 0:
+                self._stop()
             return
         if self.sec == "I":
             self.intro_left -= 1
@@ -469,7 +614,9 @@ class Engine:
             if self.sec in ("A", "B"):
                 self.main = self.sec
             if self.sec == "I":
-                self.intro_left = 1
+                self.intro_left = self._bars("intro_bars")
+            if self.sec == "E":
+                self.ending_left = self._bars("ending_bars")
             self.pend = None
             self.crash_next = True
 
@@ -489,7 +636,7 @@ class Engine:
             return
         now = time.perf_counter()
         jobs = []
-        for part in ("bass", "comp", "pad"):
+        for part in ("bass", "comp", "pad") + NOTE_TRACKS:
             item = self.active.get(part)
             if not item:
                 continue
@@ -511,6 +658,11 @@ class Engine:
                     self._play_bass_midi(offset, remaining, vel=item["vel"], vol_mult=self.bass_volume)
                 else:
                     self._bass(self.chord, offset, remaining, item["vel"], vol_mult=self.bass_volume)
+            elif part in NOTE_TRACKS:
+                self._play_note_track(item["offset"], remaining, item["voice"],
+                                      item["vel"],
+                                      vol_mult=(self.comp_volume
+                                                * self.note_vols[part]))
             else:
                 vol_mult = self.comp_volume if part == "comp" else self.pad_volume
                 self._comp(self.chord, remaining, item["voice"],
@@ -530,33 +682,42 @@ class Engine:
         S = self.style
         L = S["len"]
         sp = 60.0 / self.tempo / 4.0
-        fill = (self.pend and self.pend != "I" and self.sec not in ("E", "I") and s >= L - 4)
-
         intro_pat = S.get("intro") or {}
         fill_pat = S.get("fill") or {}
         ending_pat = S.get("ending") or {}
 
+        part_keys = ["kick", "snare", "rim", "hat", "open", "crash",
+                     "comp", "bass"] + list(NOTE_TRACKS)
+
         def has_pat(pat):
-            return bool(pat and any(pat.get(k) for k in ["kick","snare","hat","open","crash","comp","bass"]))
+            return bool(pat and any(pat.get(k) for k in part_keys))
+
+        try:
+            fill_len = int(S.get("fill_len", 4))
+        except (TypeError, ValueError):
+            fill_len = 4
+        fill_len = max(1, min(L, fill_len)) if has_pat(fill_pat) else 4
+        fill = bool(self.pend and self.pend != "I"
+                    and self.sec not in ("E", "I") and s >= L - fill_len)
+        fill_parts = bool(fill and (fill_pat.get("bass")
+                                    or ("x" in (fill_pat.get("comp") or ""))
+                                    or any(fill_pat.get(k) for k in NOTE_TRACKS)))
 
         # Ending with pattern support
-        if self.sec == "E":
-            if has_pat(ending_pat):
-                P = {**S, **ending_pat}
-            else:
-                if s == 0:
-                    self._drum("kick", 1.0)
-                    self._drum("snare", 1.0)
-                    self._drum("crash", 0.9)
-                    self._drum("openhat", 1.0, True)
-                    if self.acmp and self.chord:
-                        bdur = sp * L * 0.8
-                        cdur = sp * L * 0.9
-                        self._bass(self.chord, 0, bdur, vol_mult=self.bass_volume)
-                        self._comp(self.chord, cdur, vol_mult=self.comp_volume)
-                        self._mark_active("bass", "bass", 0, 0.5, bdur)
-                        self._mark_active("comp", self.style["comp_voice"], 0, self.style.get("comp_vel", 0.14), cdur)
-                return
+        if self.sec == "E" and not has_pat(ending_pat):
+            if s == 0:
+                self._drum("kick", 1.0 * self._drum_vol(S, S, "kick"))
+                self._drum("snare", 1.0 * self._drum_vol(S, S, "snare", "snare_vel"))
+                self._drum("crash", 0.9 * self._drum_vol(S, S, "crash"))
+                self._drum("openhat", 1.0 * self._drum_vol(S, S, "open"), True)
+                if self.acmp and self.chord:
+                    bdur = sp * L * 0.8
+                    cdur = sp * L * 0.9
+                    self._bass(self.chord, 0, bdur, vol_mult=self.bass_volume)
+                    self._comp(self.chord, cdur, vol_mult=self.comp_volume)
+                    self._mark_active("bass", self._bass_voice(), 0, 0.5, bdur)
+                    self._mark_active("comp", self.style["comp_voice"], 0, self.style.get("comp_vel", 0.14), cdur)
+            return
 
         # Base pattern
         P = dict(S)
@@ -569,37 +730,50 @@ class Engine:
         if self.sec == "I" and not intro_generated:
             P = {**S, **intro_pat}
         if fill and not fill_generated:
-            P = {**S, **fill_pat}
+            P = {**P, **fill_pat}
         if self.sec == "E" and has_pat(ending_pat):
             P = {**S, **ending_pat}
 
+        v_kick = self._drum_vol(S, P, "kick")
+        v_snare = self._drum_vol(S, P, "snare", "snare_vel")
+        v_rim = self._drum_vol(S, P, "rim", "rim_vel")
+        v_hat = self._drum_vol(S, P, "hat")
+        v_open = self._drum_vol(S, P, "open")
+        v_crash = self._drum_vol(S, P, "crash")
+
+        crashed = False
         if s == 0:
             if self.crash_next:
-                self._drum("crash", 1.0)
+                self._drum("crash", 1.0 * v_crash)
                 self.crash_next = False
+                crashed = True
 
         if self.sec == "I" and intro_generated:
             if s % 4 == 0:
-                self._drum("kick", 1.0)
+                self._drum("kick", 1.0 * v_kick)
             if s % 2 == 0:
-                self._drum("openhat", 1.0 if s % 4 == 0 else 0.5, True)
+                self._drum("openhat", (1.0 if s % 4 == 0 else 0.5) * v_open, True)
         elif fill and fill_generated:
             if s == L - 4:
-                self._drum("kick", 1.0)
-            self._drum("snare", 0.5 + 0.12 * (s - (L - 4)))
+                self._drum("kick", 1.0 * v_kick)
+            self._drum("snare", (0.5 + 0.12 * (s - (L - 4))) * v_snare)
             if s == L - 1:
-                self._drum("openhat", 0.8, True)
+                self._drum("openhat", 0.8 * v_open, True)
         else:
             if self._on(P.get("kick"), s):
-                self._drum("kick", 1.0)
+                self._drum("kick", 1.0 * v_kick)
             if self._on(P.get("snare"), s):
-                self._drum("snare", S.get("snare_vel", 1.0))
+                self._drum("snare", v_snare)
+            if self._on(P.get("rim"), s):
+                self._drum("rim", v_rim)
             if self._on(P.get("hat"), s):
-                self._drum("hat", 0.45 if s % 4 else 0.9, False)
+                self._drum("hat", (0.45 if s % 4 else 0.9) * v_hat, False)
             if self._on(P.get("open"), s):
-                self._drum("openhat", 0.8, True)
+                self._drum("openhat", 0.8 * v_open, True)
+            if not crashed and self._on(P.get("crash"), s):
+                self._drum("crash", 0.9 * v_crash)
 
-        if self.acmp and self.chord and not fill:
+        if self.acmp and self.chord and (not fill or fill_parts):
             for bass_entry in P.get("bass", ()):
                 # support [pos, midi/length?, dur] or [pos, note, length, fade_in, fade_out]
                 if len(bass_entry) < 3:
@@ -636,10 +810,10 @@ class Engine:
                 bdur = max(0.05, bdur)
                 if midi_note is not None:
                     self._play_bass_midi(midi_note, bdur, fade_in, fade_out, vol_mult=self.bass_volume)
-                    self._mark_active("bass", "bass", midi_note, 0.5, bdur)
+                    self._mark_active("bass", self._bass_voice(), midi_note, 0.5, bdur)
                 else:
                     self._bass(self.chord, offset, bdur, vol_mult=self.bass_volume)
-                    self._mark_active("bass", "bass", offset, 0.5, bdur)
+                    self._mark_active("bass", self._bass_voice(), offset, 0.5, bdur)
             if self._on(P.get("comp"), s):
                 voice = P.get("comp_voice", S["comp_voice"])
                 vel = P.get("comp_vel", S.get("comp_vel", 0.14))
@@ -658,6 +832,21 @@ class Engine:
                 vel = P.get("pad_vel", S.get("pad_vel", 0.09))
                 self._comp(self.chord, dur, voice, vel, vol_mult=self.pad_volume)
                 self._mark_active("pad", voice, 0, vel, dur)
+            for track in NOTE_TRACKS:
+                voice = P.get(track + "_voice",
+                              S.get(track + "_voice", "piano"))
+                vel = P.get(track + "_vel", S.get(track + "_vel", 0.22))
+                for entry in P.get(track, ()):
+                    if len(entry) < 3 or entry[0] != s:
+                        continue
+                    ndur = max(0.05, float(entry[2]) * sp)
+                    note = entry[1]
+                    if not isinstance(note, int):
+                        continue
+                    self._play_note_track(note, ndur, voice, vel,
+                                          vol_mult=(self.comp_volume
+                                                    * self.note_vols[track]))
+                    self._mark_active(track, voice, note, vel, ndur)
             for pos, degree, dur in P.get("piano_notes", ()):
                 if pos == s:
                     voice = P.get("note_voice", S.get("note_voice", "piano"))
@@ -665,13 +854,46 @@ class Engine:
                     self._piano_note(self.chord, degree, dur * sp,
                                      voice, vel)
 
+    @staticmethod
+    def _map_c_pattern_note(midi_note, chord):
+        """Transpose a pattern note written in C (C2 = 36) to follow ``chord``."""
+        root, typ = chord
+        iv = CHORD_TYPES[typ][1]
+        octaves, deg = divmod(int(midi_note) - 36, 12)
+        if deg == 0:
+            mapped = 0
+        elif deg == 4:
+            mapped = iv[1] if len(iv) > 1 else 4
+        elif deg == 3:
+            mapped = 3 if 3 in iv else (iv[1] if len(iv) > 1 else 3)
+        elif deg == 7:
+            mapped = iv[2] if len(iv) > 2 else 7
+        elif deg in (10, 11):
+            if len(iv) > 3 and iv[3] in (10, 11):
+                mapped = iv[3]
+            elif deg == 11 and 10 in iv:
+                mapped = 10
+            else:
+                mapped = deg
+        elif deg == 9:
+            mapped = iv[3] if (len(iv) > 3 and iv[3] == 9) else 9
+        else:
+            mapped = deg
+        return 28 + ((root - 28) % 12) + octaves * 12 + mapped
+
     def _play_bass_midi(self, midi_note, dur, fade_in=0, fade_out=0, vel=0.5, vol_mult=1.0):
         # Simulate fade with velocity ramps by splitting duration into attack/sustain/release
         gain = self._style_gain()
-        if gain <= 0.0:
+        if gain <= 0.0 or vol_mult <= 0.0:
             return
+        # Pattern notes are written in C (C2 = 36 = chord root); move them to
+        # the chord (root + quality) that is being played.
+        if self.chord:
+            midi_note = self._map_c_pattern_note(midi_note, self.chord)
         midi_note = midi_note + self.transpose
         vel = self._gain_velocity(vel, gain) * vol_mult
+        if vel <= 0.0:
+            return
         # Simple velocity ramp simulation
         # If fade_in or fade_out >0, reduce average velocity slightly
         # More accurate simulation would schedule segments; keep simple for now
@@ -679,8 +901,8 @@ class Engine:
             # Scale velocity by a factor based on fade lengths
             # Assume fade steps are in 16th notes
             fade_factor = 1.0 - 0.3 * (fade_in + fade_out) / max(1, (dur * 4 * self.tempo / 60)) if dur > 0 else 1.0
-            vel = max(0.1, min(1.0, vel * max(0.3, fade_factor)))
-        self.synth.play("bass", midi_note, max(0.05, dur), vel)
+            vel = max(0.05, min(1.0, vel * max(0.3, fade_factor)))
+        self.synth.play(self._bass_voice(), midi_note, max(0.05, dur), vel)
 
     def _bass(self, chord, offset, dur, vel=0.5, vol_mult=1.0):
         root, typ = chord
@@ -688,10 +910,25 @@ class Engine:
         off = iv[1] if offset == "T" else offset
         midi = 28 + ((root - 28) % 12) + off + self.transpose
         gain = self._style_gain()
-        if gain > 0.0:
-            self.synth.play(
-                "bass", midi, max(0.05, dur),
-                self._gain_velocity(vel, gain) * vol_mult)
+        if gain > 0.0 and vol_mult > 0.0:
+            out_vel = self._gain_velocity(vel, gain) * vol_mult
+            if out_vel > 0.0:
+                self.synth.play(
+                    self._bass_voice(), midi, max(0.05, dur), out_vel)
+
+    def _play_note_track(self, midi_note, dur, voice="piano", vel=0.22,
+                         vol_mult=1.0):
+        """Play a style note written in C (C2 = 36) against the current chord."""
+        gain = self._style_gain()
+        if gain <= 0.0 or vol_mult <= 0.0 or float(vel) <= 0.0:
+            return
+        note = midi_note
+        if self.chord:
+            note = self._map_c_pattern_note(note, self.chord)
+        note += self.transpose
+        out_vel = self._gain_velocity(vel, gain) * vol_mult
+        if out_vel > 0.0:
+            self.synth.play(voice, note, max(0.05, dur), out_vel)
 
     def _piano_note(self, chord, degree, dur, voice="piano", vel=0.22):
         root, typ = chord
@@ -700,17 +937,19 @@ class Engine:
         midi = 60 + ((root - 60) % 12) + iv[idx] + 12 * octave
         midi += self.transpose
         gain = self._style_gain()
-        if gain > 0.0:
-            self.synth.play(
-                voice, midi, max(0.05, dur),
-                self._gain_velocity(vel, gain))
+        if gain > 0.0 and self.comp_volume > 0.0:
+            out_vel = self._gain_velocity(vel, gain) * self.comp_volume
+            if out_vel > 0.0:
+                self.synth.play(voice, midi, max(0.05, dur), out_vel)
 
     def _comp(self, chord, dur, voice=None, vel=0.14, vol_mult=1.0):
         root, typ = chord
         gain = self._style_gain()
-        if gain <= 0.0:
+        if gain <= 0.0 or vol_mult <= 0.0:
             return
         vel = self._gain_velocity(vel, gain) * vol_mult
+        if vel <= 0.0:
+            return
         voice = voice or self.style["comp_voice"]
         for iv in CHORD_TYPES[typ][1]:
             midi = 55 + ((root + iv - 55) % 12) + self.transpose

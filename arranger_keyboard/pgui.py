@@ -16,9 +16,14 @@ from core import (APP_H, APP_W, BLACK_PCS, COL_ACCENT, COL_EDGE, COL_LCD_TX,
                   COL_MUTED, COL_ORANGE, COL_PANEL_BOT, COL_PANEL_TOP,
                   COL_TX, KEY_HIGH, KEY_LOW, KEYMAP, NOTE_NAMES, SPLIT,
                   STYLES, load_user_styles, save_user_styles)
-from engine import Engine
+from drumsets import DEFAULT_DRUM_SET, recommend_set
+from engine import Engine, NOTE_TRACKS
+from filedialog import open_style_file
+from fontkit import UnicodeFonts
 from midi_input import MidiInput
+from style_editor import StyleEditor
 from synth import Synth as SynthFallback
+from yamaha_style import convert_sty, supported_file
 
 try:
     from soundbank import BankSynth
@@ -44,12 +49,12 @@ def note_label(midi):
 
 
 BTN_COLORS = {
-    "normal": ("#3a404c", "#2f343e", "#4a5160", "#e7ecf3"),
-    "hover": ("#454c5a", "#373d49", "#5b6474", "#ffffff"),
-    "press": ("#2b303a", "#252932", "#4a5160", "#cfd6e0"),
-    "on": ("#17617f", "#10465f", "#3fb6ff", "#ffffff"),
-    "on_hover": ("#1c7093", "#12506f", "#3fb6ff", "#ffffff"),
-    "on_press": ("#12506f", "#0d3a50", "#3fb6ff", "#e6f7ff"),
+    "normal": ("#4b5363", "#2b303a", "#14181e", "#eef3fa"),
+    "hover": ("#586274", "#343a46", "#181d25", "#ffffff"),
+    "press": ("#2e333e", "#22262e", "#101318", "#d2dae6"),
+    "on": ("#2782ad", "#124c6b", "#0b2433", "#ffffff"),
+    "on_hover": ("#2f93c2", "#16597c", "#0c2a3b", "#ffffff"),
+    "on_press": ("#175878", "#0e3b53", "#091e2b", "#e6f7ff"),
 }
 
 
@@ -87,7 +92,7 @@ def rounded_surface(w, h, r, top, bottom, border=None, bw=1, square_top=False):
 
 class Button:
     def __init__(self, app, rect, text, command, on=False, bold=False, size=13,
-                 radius=7):
+                 radius=9, led=False):
         self.app = app
         self.rect = pygame.Rect(rect)
         self.text = text
@@ -96,6 +101,7 @@ class Button:
         self.bold = bold
         self.size = size
         self.radius = radius
+        self.led = led
         self.hover = False
         self.pressed = False
 
@@ -106,19 +112,105 @@ class Button:
         return ("press" if self.pressed else
                 "hover" if self.hover else "normal")
 
+    def _render_3d(self, w, h, state, r, led):
+        pad_x, pad_top, pad_bot = 3, 2, 5
+        sw, sh = w + pad_x * 2, h + pad_top + pad_bot
+        surf = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        top, bot, border, _ = BTN_COLORS[state]
+        pressed = state in ("press", "on_press")
+        is_on = state.startswith("on")
+        r = min(r, max(4, min(w, h) // 2))
+
+        # Recessed socket shadow on chassis + soft 3D drop shadow
+        pygame.draw.rect(surf, (8, 10, 14, 150),
+                         (pad_x - 1, pad_top - 1, w + 2, h + 2),
+                         border_radius=r + 1)
+        if not pressed:
+            pygame.draw.rect(surf, (0, 0, 0, 120),
+                             (pad_x, pad_top + 3, w, h + 1),
+                             border_radius=r)
+            pygame.draw.rect(surf, (0, 0, 0, 55),
+                             (pad_x - 1, pad_top + 4, w + 2, h + 1),
+                             border_radius=r + 1)
+
+        y_off = pad_top + (2 if pressed else 0)
+        cap_h = h - (2 if pressed else 0)
+
+        # Lower 3D keycap skirt / thickness lip
+        if not pressed:
+            skirt = mix(bot, "#000000", 0.45)
+            pygame.draw.rect(surf, (*skirt, 255),
+                             (pad_x, y_off + 2, w, cap_h),
+                             border_radius=r)
+
+        # Main rounded molded keycap body
+        face_h = cap_h - (0 if pressed else 2)
+        face = rounded_surface(w, face_h, r, top, bot, border, 1)
+
+        # Top inner specular bevel & subtle bottom inner rim
+        bevel = pygame.Surface((w, face_h), pygame.SRCALPHA)
+        hi_alpha = 42 if pressed else (92 if is_on else 72)
+        pygame.draw.rect(bevel, (255, 255, 255, hi_alpha),
+                         (2, 1, w - 4, max(4, face_h // 2)),
+                         border_radius=max(2, r - 2))
+        mask = pygame.Surface((w, face_h), pygame.SRCALPHA)
+        pygame.draw.rect(mask, (255, 255, 255, 255),
+                         (1, 1, w - 2, max(2, face_h // 3)),
+                         border_radius=max(2, r - 1))
+        # Use a clean 1-2px upper rim arc instead of a half-box tint
+        bevel.fill((0, 0, 0, 0))
+        pygame.draw.rect(bevel, (255, 255, 255, hi_alpha),
+                         (2, 1, w - 4, face_h - 3), 1,
+                         border_radius=max(2, r - 1))
+        pygame.draw.line(bevel, (255, 255, 255, min(140, hi_alpha + 40)),
+                         (max(4, r), 1), (w - max(5, r), 1))
+        pygame.draw.line(bevel, (0, 0, 0, 65),
+                         (max(4, r), face_h - 2), (w - max(5, r), face_h - 2))
+        if is_on:
+            pygame.draw.rect(bevel, (125, 230, 255, 55),
+                             (1, 1, w - 2, face_h - 2), 1,
+                             border_radius=max(2, r - 1))
+        face.blit(bevel, (0, 0))
+        surf.blit(face, (pad_x, y_off))
+
+        # Hardware LED bar on arranger switches
+        if led:
+            lw = max(14, min(26, w - 22))
+            lh = 4
+            lx = pad_x + (w - lw) // 2
+            ly = y_off + 6
+            if is_on:
+                pygame.draw.rect(surf, (70, 235, 255, 85),
+                                 (lx - 2, ly - 2, lw + 4, lh + 4),
+                                 border_radius=4)
+                pygame.draw.rect(surf, (145, 248, 255, 255),
+                                 (lx, ly, lw, lh), border_radius=2)
+                pygame.draw.line(surf, (235, 255, 255, 230),
+                                 (lx + 2, ly + 1), (lx + lw - 3, ly + 1))
+            else:
+                pygame.draw.rect(surf, (16, 20, 26, 255),
+                                 (lx, ly, lw, lh), border_radius=2)
+                pygame.draw.rect(surf, (62, 72, 86, 255),
+                                 (lx, ly, lw, lh), 1, border_radius=2)
+        return surf
+
     def draw(self, surf):
         state = self.state()
-        key = ("button", self.rect.w, self.rect.h, state, self.radius)
+        key = ("button3d", self.rect.w, self.rect.h, state, self.radius, self.led)
         img = self.app.image_cache.get(key)
         if img is None:
-            top, bot, border, _ = BTN_COLORS[state]
-            img = rounded_surface(self.rect.w, self.rect.h, self.radius,
-                                  top, bot, border)
+            img = self._render_3d(self.rect.w, self.rect.h, state,
+                                  self.radius, self.led)
             self.app.image_cache[key] = img
-        surf.blit(img, self.rect.topleft)
+        surf.blit(img, (self.rect.x - 3, self.rect.y - 2))
         color = BTN_COLORS[state][3]
-        self.app.text(self.text, self.size, color, self.bold,
-                      center=self.rect.center)
+        pressed = state in ("press", "on_press")
+        cx, cy = self.rect.center
+        if self.led:
+            cy += 3
+        if pressed:
+            cy += 1
+        self.app.text(self.text, self.size, color, self.bold, center=(cx, cy))
 
     def set_on(self, value):
         self.on = bool(value)
@@ -202,11 +294,17 @@ class Knob:
                 color = "#3b4d5f"
             pygame.draw.line(sc, color, (x1, y1), (x2, y2), 2)
 
-        pygame.draw.circle(sc, "#070b10", (cx, cy), 19)
-        pygame.draw.circle(sc, "#5b6678" if active else "#39424f",
+        # Drop shadow under rotary knob
+        pygame.draw.circle(sc, "#080b0f", (cx + 1, cy + 4), 19)
+        pygame.draw.circle(sc, "#0a0e14", (cx, cy), 19)
+        pygame.draw.circle(sc, "#6a778c" if active else "#434d5d",
                            (cx, cy), 18, 1)
-        pygame.draw.circle(sc, "#2d3542", (cx, cy), 16)
-        pygame.draw.circle(sc, "#1b222c", (cx, cy), 14)
+        pygame.draw.circle(sc, "#343d4b", (cx, cy), 17)
+        pygame.draw.circle(sc, "#242b36", (cx, cy), 15)
+        pygame.draw.circle(sc, "#1b212b", (cx, cy), 12)
+        pygame.draw.arc(sc, "#6e7b90" if active else "#4f596b",
+                        (cx - 16, cy - 16, 32, 32), math.radians(25),
+                        math.radians(155), 1)
         pygame.draw.circle(sc, "#343d4b", (cx, cy), 10, 1)
 
         ang = math.radians(135.0 + 270.0 * t)
@@ -240,10 +338,17 @@ class App:
         pygame.font.init()
         self.screen = pygame.display.set_mode((APP_W, APP_H))
         pygame.display.set_caption("Arranger Keyboard")
+        if hasattr(pygame.key, "start_text_input"):
+            try:
+                pygame.key.start_text_input()
+                self.text_input_active = True
+            except Exception:
+                self.text_input_active = False
         self.clock = pygame.time.Clock()
         self.image_cache = {}
         self.text_cache = {}
         self.font_cache = {}
+        self.fontkit = UnicodeFonts()
         self.pressed = set()
         self.kb_keys = set()
         self.mouse_note = None
@@ -266,10 +371,12 @@ class App:
         self.plugin_editor_open = False
         self.plugin_editor_key = None
         self.plugin_editor_label = ""
+        self.plugin_editor_preview = False
         self.plugin_editor_params = []
         self.plugin_editor_rows = []
         self.plugin_editor_scroll = 0
         self.plugin_editor_drag = None
+        self.pending_preview_key = None
         self.name_hits = {}
         self.running = True
         self.state = self.engine.state()
@@ -290,16 +397,17 @@ class App:
         self.style_editor_open = False
         self.style_editor_data = None
         self.style_editor_section = "main_a"
-        self.style_editor_instrument = "kick"
-        self.style_editor_instrument_tab = "drums"
         self.style_editor_load_mode = False
-        self._style_editor_bass_drag = None
-        self._style_editor_bass_fade_drag = None
+        self.style_editor = StyleEditor(self)
+        self.import_style_rect = pygame.Rect(200, 70, 120, 24)
         self.song_sidebar = pygame.Rect(SIDEBAR_X, SIDEBAR_Y,
                                         SIDEBAR_W, SIDEBAR_H)
         self.song_panel_img = rounded_surface(
             SIDEBAR_W, SIDEBAR_H, 10, "#111b24", "#080d13", "#2b4150")
-        self.harmony_toggle = pygame.Rect(598, 106, 64, 18)
+        self.harmony_toggle = pygame.Rect(596, 68, 66, 17)
+        self.voice_ui_rect = pygame.Rect(522, 68, 68, 17)
+        self.notice_msg = ""
+        self.notice_until = 0.0
         self.midi_notes = set()
         self.midi = MidiInput(self._midi_note_on, self._midi_note_off,
                               self._midi_sustain, self._midi_all_off,
@@ -318,12 +426,26 @@ class App:
 
     # ------------------------------------------------------------------
     def _lcd_surface(self):
-        w, h = 640, 232
-        surf = rounded_surface(w, h, 8, "#0e2431", "#07141b", "#000000", 2)
-        lines = pygame.Surface((w, h), pygame.SRCALPHA)
-        for y in range(4, h - 4, 4):
-            pygame.draw.line(lines, (30, 62, 78, 90), (4, y), (w - 5, y))
-        surf.blit(lines, (0, 0))
+        w, h = 640, 246
+        # Black hardware LCD module bezel
+        surf = rounded_surface(w, h, 8, "#181c1e", "#090b0c", "#000000", 2)
+        pygame.draw.rect(surf, "#2b3134", (1, 1, w - 2, h - 2), 1, border_radius=8)
+
+        # Glowing yellow-green / light-green LED backlit LCD glass
+        ix, iy, iw, ih = 7, 7, w - 14, h - 14
+        glass = rounded_surface(iw, ih, 5, "#ccf032", "#a5db18", "#071204", 1)
+        overlay = pygame.Surface((iw, ih), pygame.SRCALPHA)
+        # Subtle LCD dot-matrix scanlines
+        for y in range(2, ih - 2, 3):
+            pygame.draw.line(overlay, (35, 72, 10, 24), (2, y), (iw - 3, y))
+        for x in range(2, iw - 2, 4):
+            pygame.draw.line(overlay, (35, 72, 10, 12), (x, 2), (x, ih - 3))
+        # Soft inner bezel shadow around the recessed screen edges
+        for s, a in ((1, 55), (2, 35), (3, 20), (4, 10)):
+            pygame.draw.rect(overlay, (10, 28, 4, a),
+                             (s, s, iw - s * 2, ih - s * 2), 1, border_radius=5)
+        glass.blit(overlay, (0, 0))
+        surf.blit(glass, (ix, iy))
         return surf
 
     def _build_controls(self):
@@ -331,68 +453,83 @@ class App:
         self.buttons = []
         self.param_fields = []
         self.param_hitboxes = {}
-        for key, x, label in (("tempo", 58, "TEMPO"),
-                              ("volume", 222, "VOLUME"),
-                              ("transpose", 386, "TRANSPOSE"),
-                              ("melody_vol", 480, "MELODY"),
-                              ("comp_vol", 620, "COMP"),
-                              ("pad_vol", 760, "PAD"),
-                              ("bass_vol", 900, "BASS")):
-            label_w = self.text(label, 9, "#5f8fa5", True).get_width()
-            value_x = x + label_w + 9
-            self.param_fields.append((key, x, value_x, label))
-            self.param_hitboxes[key] = pygame.Rect(
-                x - 8, 206, value_x + 76 - (x - 8), 34)
+        # Global parameters (row inside LCD: x=320..668, y=118..190)
+        global_specs = (
+            ("tempo", "TEMPO", "BPM", pygame.Rect(320, 118, 110, 72)),
+            ("volume", "VOLUME", "MASTER", pygame.Rect(438, 118, 110, 72)),
+            ("transpose", "TRANSPOSE", "SEMITONES", pygame.Rect(556, 118, 112, 72)),
+        )
+        # Mixer part levels (row inside LCD: x=52..668, y=198..248)
+        mixer_specs = (
+            ("melody_vol", "MELODY", "", pygame.Rect(52, 198, 148, 50)),
+            ("comp_vol", "COMP", "", pygame.Rect(208, 198, 148, 50)),
+            ("pad_vol", "PAD", "", pygame.Rect(364, 198, 148, 50)),
+            ("bass_vol", "BASS", "", pygame.Rect(520, 198, 148, 50)),
+        )
+        for key, label, sub, rect in global_specs + mixer_specs:
+            self.param_fields.append((key, label, sub, rect))
+            self.param_hitboxes[key] = rect
+
         prefix = "CHORD CONTROL :"
-        prefix_x = 58
-        prefix_w = self.text(prefix, 9, "#5f8fa5", True).get_width()
+        prefix_x = 54
+        prefix_w = self.text(prefix, 8, "#5f8fa5", True).get_width()
         single_x = prefix_x + prefix_w + 8
-        single_w = self.text("SINGLE FINGER", 9, "#ffffff", True).get_width()
-        self.mode_line = (prefix_x, single_x)
+        mode_text = "MULTI / SINGLE FINGER"
+        single_w = self.text(mode_text, 8, "#ffffff", True).get_width()
+        self.mode_line = (prefix_x, single_x, mode_text)
         self.mode_hits = {
-            "s": pygame.Rect(single_x - 4, 254, single_w + 8, 16),
+            "s": pygame.Rect(single_x - 4, 266, single_w + 8, 16),
         }
-        self.btn_acmp = Button(self, (x0, 144, 88, 48), "ACMP",
-                               self._acmp, on=True, bold=True, size=11)
-        self.btn_sync = Button(self, (794, 144, 88, 48), "SYNC START",
-                               self._sync, bold=True, size=11)
-        self.btn_start = Button(self, (888, 144, 88, 48), "START",
-                                self._start, bold=True, size=11)
-        self.btn_intro = Button(self, (x0, 218, 54, 48), "INTRO",
-                                self._intro, bold=True, size=9)
-        self.btn_a = Button(self, (759, 218, 54, 48), "MAIN A",
+        self.btn_acmp = Button(self, (x0, 144, 88, 46), "ACMP",
+                               self._acmp, on=True, bold=True, size=11,
+                               radius=10, led=True)
+        self.btn_sync = Button(self, (794, 144, 92, 46), "SYNC START",
+                               self._sync, bold=True, size=11,
+                               radius=10, led=True)
+        self.btn_start = Button(self, (892, 144, 88, 46), "START",
+                                self._start, bold=True, size=11,
+                                radius=10, led=True)
+        self.btn_intro = Button(self, (x0, 216, 52, 50), "INTRO",
+                                self._intro, bold=True, size=9,
+                                radius=10, led=True)
+        self.btn_a = Button(self, (757, 216, 52, 50), "MAIN A",
                             lambda: self._main("A"), on=True,
-                            bold=True, size=9)
-        self.btn_b = Button(self, (818, 218, 54, 48), "MAIN B",
-                            lambda: self._main("B"), bold=True, size=9)
-        self.btn_fill = Button(self, (877, 218, 54, 48), "FILL",
-                               self._fill, bold=True, size=9)
-        self.btn_ending = Button(self, (936, 218, 54, 48), "ENDING",
-                                 self._ending, bold=True, size=9)
+                            bold=True, size=9, radius=10, led=True)
+        self.btn_b = Button(self, (814, 216, 52, 50), "MAIN B",
+                            lambda: self._main("B"), bold=True, size=9,
+                            radius=10, led=True)
+        self.btn_fill = Button(self, (871, 216, 52, 50), "FILL",
+                               self._fill, bold=True, size=9,
+                               radius=10, led=True)
+        self.btn_ending = Button(self, (928, 216, 52, 50), "ENDING",
+                                 self._ending, bold=True, size=9,
+                                 radius=10, led=True)
+        self.btn_panic = Button(self, (876, 276, 104, 24), "ALL NOTES OFF",
+                                self._midi_all_off, bold=True, size=8, radius=8)
         self.btn_save_song = Button(self, (1014, 72, 196, 38),
                                     "SAVE CURRENT SONG",
                                     self._open_save_dialog,
-                                    bold=True, size=11)
-        plugin_btn_w = 142
-        plugins_x = (APP_W - plugin_btn_w) // 2
-        self.btn_plugins = Button(self, (plugins_x, 28,
-                                         plugin_btn_w, 28),
+                                    bold=True, size=11, radius=10)
+        self.btn_plugins = Button(self, (408, 22, 132, 26),
                                   "PLUGIN MANAGER",
-                                  self._open_plugin_manager, bold=True, size=9)
-        self.btn_style_editor = Button(self, (plugins_x + plugin_btn_w + 16, 28, 140, 28),
-                                        "STYLE EDITOR",
-                                        self._open_style_editor, bold=True, size=9)
+                                  self._open_plugin_manager, bold=True, size=9,
+                                  radius=9)
+        self.btn_style_editor = Button(self, (548, 22, 132, 26),
+                                       "STYLE EDITOR",
+                                       self._open_style_editor, bold=True, size=9,
+                                       radius=9)
         self.buttons += [self.btn_acmp, self.btn_sync, self.btn_start,
                          self.btn_intro, self.btn_a, self.btn_b,
-                         self.btn_fill, self.btn_ending, self.btn_save_song,
-                         self.btn_plugins, self.btn_style_editor]
+                         self.btn_fill, self.btn_ending, self.btn_panic,
+                         self.btn_save_song, self.btn_plugins,
+                         self.btn_style_editor]
 
         self.knobs = [
-            Knob(self, (740, 80), "REVERB", 0, 100, 20,
+            Knob(self, (740, 74), "REVERB", 0, 100, 20,
                  self._reverb, fmt=lambda v: "%d%%" % v),
-            Knob(self, (848, 80), "CHORUS", 0, 100, 18,
+            Knob(self, (842, 74), "CHORUS", 0, 100, 18,
                  self._chorus, fmt=lambda v: "%d%%" % v),
-            Knob(self, (956, 80), "SUSTAIN", 0, 100, 0,
+            Knob(self, (944, 74), "SUSTAIN", 0, 100, 0,
                  self._sustain, fmt=lambda v: "%d%%" % v),
         ]
         self.reverb_knob, self.chorus_knob = self.knobs[0], self.knobs[1]
@@ -494,13 +631,7 @@ class App:
         key = (s, size, color, bold, mono)
         surf = self.text_cache.get(key)
         if surf is None:
-            fkey = (size, bold, mono)
-            font = self.font_cache.get(fkey)
-            if font is None:
-                font = pygame.font.SysFont("Menlo" if mono else "Arial",
-                                           size, bold=bold)
-                self.font_cache[fkey] = font
-            surf = font.render(s, True, color)
+            surf = self.fontkit.render(s, size, color, bold, mono)
             self.text_cache[key] = surf
         if target is None:
             target = self.screen
@@ -564,6 +695,10 @@ class App:
             "chorus": self.chorus_knob.value,
             "sustain_level": self.sustain_knob.value,
             "volume": self.volume_ctl.value,
+            "melody_vol": self.melody_vol_ctl.value,
+            "comp_vol": self.comp_vol_ctl.value,
+            "pad_vol": self.pad_vol_ctl.value,
+            "bass_vol": self.bass_vol_ctl.value,
             "balance": s["balance"],
             "acmp": s["acmp"],
             "sync": s["sync"],
@@ -618,7 +753,7 @@ class App:
                 d["error"] = "ENTER A NAME"
                 return
             if self.style_editor_data is not None:
-                self.style_editor_data["name"] = name
+                self.style_editor.rename(name)
                 self._update_ui()
             self._close_dialog()
             return
@@ -683,6 +818,55 @@ class App:
             self._close_dialog()
             self._song_notice("RENAMED")
 
+    def _append_typed_text(self, text, limit=40, numeric=False,
+                           allow_sign=False):
+        """Insert text from SDL/IME input events into the active text field."""
+        if not text:
+            return False
+        if numeric:
+            cleaned = "".join(
+                ch for ch in text
+                if ch.isdigit() or (allow_sign and ch in "+-")
+            )
+        else:
+            cleaned = "".join(ch for ch in text if ch.isprintable())
+        if not cleaned:
+            return False
+        return cleaned[:limit]
+
+    def _handle_text_input(self, text):
+        if self.dialog is not None:
+            d = self.dialog
+            if d["kind"] in ("save", "rename", "style_rename"):
+                cleaned = self._append_typed_text(text)
+                if cleaned:
+                    if d.get("select_all"):
+                        d["text"] = ""
+                        d["select_all"] = False
+                    room = 40 - len(d["text"])
+                    if room > 0:
+                        d["text"] += cleaned[:room]
+                        d["error"] = ""
+            return
+        if self.edit_param is not None:
+            cleaned = self._append_typed_text(
+                text, numeric=True,
+                allow_sign=self.edit_param == "transpose")
+            if cleaned:
+                if self.edit_select_all:
+                    self.edit_buffer = ""
+                    self.edit_select_all = False
+                room = 4 - len(self.edit_buffer)
+                if room > 0:
+                    self.edit_buffer += cleaned[:room]
+            return
+        if self.plugin_manager_open and self.plugin_search_focus:
+            cleaned = self._append_typed_text(text)
+            if cleaned:
+                self.plugin_search += cleaned
+                self.plugin_scroll = 0
+                self._refresh_plugin_hits()
+
     def _dialog_key(self, e):
         d = self.dialog
         if d is None:
@@ -709,7 +893,7 @@ class App:
             d["error"] = ""
             return
         ch = e.unicode
-        if not ch or not ch.isprintable():
+        if not ch or not ch.isprintable() or self.text_input_active:
             return
         if d["select_all"]:
             d["text"] = ""
@@ -872,6 +1056,13 @@ class App:
             volume = 60
         self.volume_ctl.set_value(volume)
         self._volume(volume)
+        for key, default in (("melody_vol", 100), ("comp_vol", 100),
+                             ("pad_vol", 100), ("bass_vol", 100)):
+            try:
+                val = max(0, min(100, int(song.get(key, default))))
+            except (TypeError, ValueError):
+                val = default
+            self._set_param_value(key, val)
         try:
             self.reverb_knob.set_value(int(song.get("reverb", 20)),
                                        notify=True)
@@ -889,7 +1080,7 @@ class App:
         if self.sidebar_open:
             return pygame.Rect(SIDEBAR_X + SIDEBAR_W - 66,
                                SIDEBAR_Y + 12, 52, 22)
-        return pygame.Rect(APP_W - 126, 54, 104, 26)
+        return pygame.Rect(APP_W - 126, 22, 104, 26)
 
     def _toggle_sidebar(self):
         self.sidebar_open = not self.sidebar_open
@@ -901,11 +1092,23 @@ class App:
         rect = self._sidebar_toggle_rect()
         label = "HIDE" if self.sidebar_open else "SHOW SONGS"
         hover = rect.collidepoint(pygame.mouse.get_pos())
-        fill = "#123442" if hover else "#0a202b"
-        border = "#3fb6ff" if hover else "#2a647d"
-        ink = "#dff9ff" if hover else "#8fb8ca"
-        pygame.draw.rect(sc, fill, rect, border_radius=6)
-        pygame.draw.rect(sc, border, rect, 1, border_radius=6)
+        r = 8
+        key = ("sidebar_toggle", rect.w, rect.h, hover)
+        img = self.image_cache.get(key)
+        if img is None:
+            img = pygame.Surface((rect.w + 4, rect.h + 5), pygame.SRCALPHA)
+            pygame.draw.rect(img, (0, 0, 0, 120),
+                             (2, 3, rect.w, rect.h), border_radius=r)
+            top = "#1f5a75" if hover else "#154055"
+            bot = "#103244" if hover else "#0b2432"
+            border = "#48c2ff" if hover else "#286580"
+            cap = rounded_surface(rect.w, rect.h, r, top, bot, border, 1)
+            pygame.draw.line(cap, (140, 225, 255, 110),
+                             (r, 1), (rect.w - r - 1, 1))
+            img.blit(cap, (2, 0))
+            self.image_cache[key] = img
+        sc.blit(img, (rect.x - 2, rect.y))
+        ink = "#eefaff" if hover else "#a7d3e6"
         self.text(label, 8, ink, True, rect.center, center=True)
 
     def _song_rows(self):
@@ -1078,12 +1281,9 @@ class App:
             "section": section,
             "voice": s.get("voice_label", self.engine.voice_label(s["voice"])),
         }
-        style_w = self.text(self.view["style"], 17, COL_LCD_TX, True).get_width()
-        voice_w = self.text(self.view["voice"], 17, COL_LCD_TX, True).get_width()
         self.name_hits = {
-            "style": pygame.Rect(54, 84, max(70, style_w) + 12, 24),
-            "voice": pygame.Rect(662 - max(70, voice_w) - 12, 84,
-                                 max(70, voice_w) + 12, 24),
+            "style": pygame.Rect(52, 66, 294, 44),
+            "voice": pygame.Rect(358, 66, 310, 44),
         }
         self.btn_acmp.set_on(s["acmp"])
         self.btn_sync.set_on(s["sync"])
@@ -1107,6 +1307,43 @@ class App:
     def _style(self, idx):
         self.engine.select_style(idx)
         self._update_ui()
+
+    def _import_style_file(self, path=None):
+        """Import a Yamaha SFF style and make it the active style."""
+        if not path:
+            path = open_style_file()
+        if not path:
+            return False
+        if not supported_file(path):
+            self._notify("Unsupported file: %s" % os.path.basename(path), 4.0)
+            return False
+        try:
+            style, info = convert_sty(path)
+        except Exception as exc:
+            self._notify("Could not import style: %s" % exc, 5.0)
+            return False
+
+        styles = load_user_styles()
+        base = style.get("name") or "Imported Style"
+        name = base
+        taken = {s.get("name") for s in styles} | {
+            s["name"] for s in STYLES}
+        number = 2
+        while name in taken:
+            name = "%s (%d)" % (base, number)
+            number += 1
+        style["name"] = name
+        styles.append(style)
+        if not save_user_styles(styles):
+            self._notify("Could not save the style library.", 4.0)
+            return False
+
+        self.engine.select_style_dict(style)
+        self.engine.set_tempo(style.get("bpm", 120))
+        self._close_list()
+        self._update_ui()
+        self._notify("Imported %s" % name, 4.0)
+        return True
 
     def _voice(self, voice):
         self.engine.set_voice(voice)
@@ -1186,19 +1423,18 @@ class App:
                 kind_val, idx = 'builtin', 0
             if getattr(self, "style_editor_load_mode", False):
                 self.style_editor_load_mode = False
-                self.style_editor_open = True
+                origin = None
                 if kind_val == 'builtin':
                     style = STYLES[idx] if 0 <= idx < len(STYLES) else STYLES[0]
                 else:
                     try:
                         user_styles = load_user_styles()
                         style = user_styles[idx] if 0 <= idx < len(user_styles) else STYLES[0]
+                        if 0 <= idx < len(user_styles):
+                            origin = ("user", idx)
                     except Exception:
                         style = STYLES[0]
-                self.style_editor_data = self._style_to_editor_data(style)
-                self.style_editor_section = "main_a"
-                self.style_editor_instrument = "kick"
-                self._update_ui()
+                self.style_editor.open(style, origin)
             else:
                 if kind_val == 'builtin':
                     self._style(idx)
@@ -1237,7 +1473,9 @@ class App:
         self.plugin_search = ""
         self.plugin_search_focus = True
         self.plugin_scroll = 0
-        self.engine.refresh_voices()
+        # The catalog is already discovered at startup.  Re-scanning here
+        # starts VST helper processes from inside the Pygame event loop and
+        # can take down the app; only the manager list needs refreshing.
         self._refresh_plugin_hits()
         self._update_ui()
 
@@ -1245,181 +1483,272 @@ class App:
         self.plugin_manager_open = False
         self.plugin_search_focus = False
         self.plugin_hits = []
+        self.pending_preview_key = None
+        cleanup = getattr(self.synth, "cleanup_previews", None)
+        if cleanup is not None:
+            cleanup()
         self._update_ui()
 
+    # Keys that the editor data model handles itself.  Everything else in a
+    # style (snare_vel, pad parts, piano_notes ...) is carried through
+    # untouched so that saving an edited style does not lose it.
+    _STYLE_HANDLED = frozenset([
+        "name", "bpm", "len", "comp_voice", "comp_len", "kick", "snare",
+        "rim", "hat", "open", "crash", "comp", "bass", "B", "intro", "fill",
+        "ending", "bass_voice", "intro_bars", "ending_bars", "fill_len",
+        "drum_vols", "drum_kit", "note_vols", "snare_vel", "rim_vel",
+        "melody_voice", "melody2_voice", "phrase_voice",
+        "melody_vel", "melody2_vel", "phrase_vel",
+    ] + list(NOTE_TRACKS))
+    _B_HANDLED = frozenset(["kick", "snare", "rim", "hat", "open", "crash",
+                            "comp", "bass"] + list(NOTE_TRACKS))
+
+    @staticmethod
+    def _normalize_bass(bass):
+        """Bass entries as [pos, note, length, fade_in, fade_out].
+
+        Notes are MIDI numbers written in C (C2 = 36 = chord root).  Old
+        chord-relative offsets (0-23) become 36 + offset; "T" (third of the
+        played chord) is kept as it is.
+        """
+        out = []
+        for e in bass or []:
+            if not isinstance(e, (list, tuple)) or len(e) < 2:
+                continue
+            note = e[1]
+            if isinstance(note, int) and note < 24:
+                note = 36 + note
+            out.append([e[0], note,
+                        e[2] if len(e) > 2 else 1,
+                        e[3] if len(e) > 3 else 0,
+                        e[4] if len(e) > 4 else 0])
+        return out
+
     def _style_to_editor_data(self, style):
+        import copy
         name = style.get("name", "Unnamed")
-        bpm = style.get("bpm", 120)
         length = style.get("len", 16)
-        comp_voice = style.get("comp_voice", "piano")
-        comp_len = style.get("comp_len", 2)
-        def pad_pat(pat, length):
+
+        def pad_pat(pat, n=length):
             if not pat:
-                return "." * length
-            return (pat[:length]).ljust(length, ".")
+                return "." * n
+            return (pat[:n]).ljust(n, ".")
+
+        def drums_from(src, base):
+            return {k: pad_pat(src.get(k, base.get(k, "")))
+                    for k in ("kick", "snare", "rim", "hat", "open", "crash")}
+
+        def notes_from(src, fallback):
+            return {track: self._normalize_bass(
+                src.get(track, fallback.get(track, [])))
+                for track in NOTE_TRACKS}
+
         sections = {}
-        for sec in ["intro", "main_a", "main_b", "fill", "ending"]:
-            sections[sec] = {
-                "drums": {"kick": "", "snare": "", "hat": "", "open": "", "crash": ""},
-                "bass": [],
-                "comp": ""
-            }
-        def normalize_bass(bass):
-            # migrate old 0-15 index to MIDI 36+ and ensure 5-tuple with fade defaults
-            if not bass:
-                return []
-            if not isinstance(bass[0], (list, tuple)):
-                return bass
-            try:
-                first_note = bass[0][1]
-                if isinstance(first_note, int) and first_note < 32:
-                    return [[e[0], 36 + e[1] if isinstance(e[1], int) else e[1], e[2] if len(e) > 2 else 1, e[3] if len(e) > 3 else 0, e[4] if len(e) > 4 else 0] for e in bass]
-            except Exception:
-                pass
-            # ensure 5 elements with defaults
-            normalized = []
-            for e in bass:
-                if isinstance(e, (list, tuple)) and len(e) >= 2:
-                    pos = e[0]
-                    note = e[1]
-                    length = e[2] if len(e) > 2 else 1
-                    fade_in = e[3] if len(e) > 3 else 0
-                    fade_out = e[4] if len(e) > 4 else 0
-                    normalized.append([pos, note, length, fade_in, fade_out])
-                else:
-                    normalized.append(e)
-            return normalized
-        # main_a from base
-        main_a = sections["main_a"]
-        main_a["drums"]["kick"] = pad_pat(style.get("kick", ""), length)
-        main_a["drums"]["snare"] = pad_pat(style.get("snare", ""), length)
-        main_a["drums"]["hat"] = pad_pat(style.get("hat", ""), length)
-        main_a["drums"]["open"] = pad_pat(style.get("open", ""), length)
-        main_a["drums"]["crash"] = pad_pat(style.get("crash", ""), length)
-        main_a["bass"] = normalize_bass(style.get("bass", []))
-        main_a["comp"] = pad_pat(style.get("comp", ""), length)
-        # main_b from B section if present
-        bsec = style.get("B", {})
-        main_b = sections["main_b"]
-        main_b["drums"]["kick"] = pad_pat(bsec.get("kick", style.get("kick", "")), length)
-        main_b["drums"]["snare"] = pad_pat(bsec.get("snare", style.get("snare", "")), length)
-        main_b["drums"]["hat"] = pad_pat(bsec.get("hat", style.get("hat", "")), length)
-        main_b["drums"]["open"] = pad_pat(bsec.get("open", style.get("open", "")), length)
-        main_b["drums"]["crash"] = pad_pat(bsec.get("crash", ""), length)
-        main_b["bass"] = normalize_bass(bsec.get("bass", style.get("bass", [])))
-        main_b["comp"] = pad_pat(bsec.get("comp", style.get("comp", "")), length)
-        # intro / fill / ending from style if present, else generate defaults matching engine generation
-        for sec in ["intro", "fill", "ending"]:
-            sec_pat = style.get(sec, {})
-            sec_sec = sections[sec]
-            if isinstance(sec_pat, dict) and any(sec_pat.get(k) for k in ["kick","snare","hat","open","crash","comp","bass"]):
-                sec_sec["drums"]["kick"] = pad_pat(sec_pat.get("kick", ""), length)
-                sec_sec["drums"]["snare"] = pad_pat(sec_pat.get("snare", ""), length)
-                sec_sec["drums"]["hat"] = pad_pat(sec_pat.get("hat", ""), length)
-                sec_sec["drums"]["open"] = pad_pat(sec_pat.get("open", ""), length)
-                sec_sec["drums"]["crash"] = pad_pat(sec_pat.get("crash", ""), length)
-                sec_sec["bass"] = normalize_bass(sec_pat.get("bass", []))
-                sec_sec["comp"] = pad_pat(sec_pat.get("comp", ""), length)
-            else:
-                # generate default patterns matching engine generation
-                drums = sec_sec["drums"]
-                if sec == "intro":
-                    drums["kick"] = ''.join('x' if i % 4 == 0 else '.' for i in range(length))
-                    drums["open"] = ''.join('x' if i % 2 == 0 else '.' for i in range(length))
-                    drums["snare"] = '.' * length
-                    drums["hat"] = '.' * length
-                    drums["crash"] = '.' * length
-                    sec_sec["bass"] = []
-                    sec_sec["comp"] = '.' * length
-                elif sec == "fill":
-                    # kick at L-4, snare for last 4 steps, open at L-1
-                    pattern = list('.' * length)
-                    if length >= 4:
-                        pattern[length - 4] = 'x'
-                    for i in range(length - 3, length):
-                        if 0 <= i < length:
-                            pattern[i] = 'x'
-                    pattern[length - 1] = 'x'  # open hat
-                    drums["kick"] = ''.join(pattern)
-                    drums["snare"] = ''.join('x' if i >= length - 4 else '.' for i in range(length))
-                    drums["open"] = ''.join('x' if i == length - 1 else '.' for i in range(length))
-                    drums["hat"] = '.' * length
-                    drums["crash"] = '.' * length
-                    sec_sec["bass"] = []
-                    sec_sec["comp"] = '.' * length
-                elif sec == "ending":
-                    drums["kick"] = 'x' + '.' * (length - 1)
-                    drums["snare"] = 'x' + '.' * (length - 1)
-                    drums["crash"] = 'x' + '.' * (length - 1)
-                    drums["open"] = 'x' + '.' * (length - 1)
-                    drums["hat"] = '.' * length
-                    sec_sec["bass"] = []
-                    sec_sec["comp"] = '.' * length
-        return {
-            "name": name,
-            "bpm": bpm,
-            "len": length,
-            "comp_voice": comp_voice,
-            "comp_len": comp_len,
-            "sections": sections
+        base = {k: style.get(k, "") for k in ("kick", "snare", "rim", "hat", "open")}
+        sections["main_a"] = {
+            "drums": drums_from(style, {}),
+            "bass": self._normalize_bass(style.get("bass", [])),
+            "comp": pad_pat(style.get("comp", "")),
         }
+        sections["main_a"].update(notes_from(style, {}))
+        bsec = style.get("B", {}) or {}
+        sections["main_b"] = {
+            "drums": {**drums_from(bsec, base),
+                      "crash": pad_pat(bsec.get("crash", ""))},
+            "bass": self._normalize_bass(bsec.get("bass", style.get("bass", []))),
+            "comp": pad_pat(bsec.get("comp", style.get("comp", ""))),
+        }
+        sections["main_b"].update(notes_from(bsec, style))
+        keys = (("kick", "snare", "rim", "hat", "open", "crash",
+                 "comp", "bass") + tuple(NOTE_TRACKS))
+        for sec in ("intro", "fill", "ending"):
+            pat = style.get(sec) or {}
+            if isinstance(pat, dict) and any(pat.get(k) for k in keys):
+                sections[sec] = {
+                    "drums": drums_from(pat, {}),
+                    "bass": self._normalize_bass(pat.get("bass", [])),
+                    "comp": pad_pat(pat.get("comp", "")),
+                }
+                sections[sec].update(notes_from(pat, {}))
+                continue
+            # No pattern stored: start from the pattern the engine would
+            # generate, so the section can be edited from something real.
+            empty = "." * length
+            drums = {k: empty for k in ("kick", "snare", "rim", "hat", "open", "crash")}
+            bass, comp = [], empty
+            note_tracks = {k: [] for k in NOTE_TRACKS}
+            if sec == "intro":
+                drums["kick"] = "".join("x" if i % 4 == 0 else "." for i in range(length))
+                drums["open"] = "".join("x" if i % 2 == 0 else "." for i in range(length))
+                bass = copy.deepcopy(sections["main_a"]["bass"])
+                comp = sections["main_a"]["comp"]
+                note_tracks = copy.deepcopy(
+                    {k: sections["main_a"].get(k, []) for k in NOTE_TRACKS})
+            elif sec == "fill":
+                kick = ["."] * length
+                kick[max(0, length - 4)] = "x"
+                drums["kick"] = "".join(kick)
+                drums["snare"] = "".join("x" if i >= length - 4 else "." for i in range(length))
+                drums["open"] = "".join("x" if i == length - 1 else "." for i in range(length))
+            else:
+                for k in ("kick", "snare", "crash", "open"):
+                    drums[k] = "x" + "." * (length - 1)
+                bass = [[0, 36, max(1, int(length * 0.8)), 0, 0]]
+                comp = "x" + "." * (length - 1)
+            sections[sec] = {"drums": drums, "bass": bass, "comp": comp}
+            sections[sec].update(note_tracks)
+
+        raw_vols = style.get("drum_vols") or {}
+        drum_vols = {}
+        for dk in ("kick", "snare", "rim", "hat", "open", "crash"):
+            default_v = 1.0
+            if dk in ("snare", "rim") and (dk + "_vel") in style:
+                default_v = style[dk + "_vel"]
+            val = raw_vols.get(dk, default_v)
+            try:
+                val = max(0.0, min(1.0, float(val)))
+            except (TypeError, ValueError):
+                val = 1.0
+            drum_vols[dk] = round(val, 2)
+
+        raw_note_vols = style.get("note_vols") or {}
+        note_vols = {}
+        for track in NOTE_TRACKS:
+            val = raw_note_vols.get(track, style.get(track + "_vol", 1.0))
+            try:
+                val = max(0.0, min(1.0, float(val)))
+            except (TypeError, ValueError):
+                val = 1.0
+            note_vols[track] = round(val, 2)
+
+        data = {
+            "name": name,
+            "bpm": style.get("bpm", 120),
+            "len": length,
+            "comp_voice": style.get("comp_voice", "piano"),
+            "comp_len": style.get("comp_len", 2),
+            "bass_voice": style.get("bass_voice", "bass"),
+            "melody_voice": style.get("melody_voice", "piano"),
+            "melody2_voice": style.get("melody2_voice", "ep"),
+            "phrase_voice": style.get("phrase_voice", "strings"),
+            "intro_bars": style.get("intro_bars", 1),
+            "ending_bars": style.get("ending_bars", 1),
+            "fill_len": style.get("fill_len", 4),
+            "drum_vols": drum_vols,
+            "note_vols": note_vols,
+            "drum_kit": style.get("drum_kit") or recommend_set(name),
+            "sections": sections,
+            "_extra": copy.deepcopy({k: v for k, v in style.items()
+                                     if k not in self._STYLE_HANDLED}),
+            "_b_extra": copy.deepcopy({k: v for k, v in bsec.items()
+                                       if k not in self._B_HANDLED}),
+            "_orig_comp_voice": style.get("comp_voice", "piano"),
+            "_orig_comp_len": style.get("comp_len", 2),
+        }
+        return data
 
     def _editor_data_to_style(self, ed):
-        name = ed.get("name", "Untitled")
-        bpm = ed.get("bpm", 120)
-        length = ed.get("len", 16)
-        comp_voice = ed.get("comp_voice", "piano")
-        comp_len = ed.get("comp_len", 2)
+        import copy
         sections = ed.get("sections", {})
+
         def get_sec(key):
             sec = sections.get(key, {})
-            drums = sec.get("drums", {})
-            return drums, sec.get("bass", []), sec.get("comp", "")
-        main_a_drums, main_a_bass, main_a_comp = get_sec("main_a")
-        main_b_drums, main_b_bass, main_b_comp = get_sec("main_b")
+            notes = {k: copy.deepcopy(sec.get(k, [])) for k in NOTE_TRACKS}
+            return sec.get("drums", {}), sec.get("bass", []), sec.get("comp", ""), notes
+
         def clean(pat):
             return pat if pat else ""
-        style = {
-            "name": name,
-            "bpm": bpm,
-            "len": length,
-            "comp_voice": comp_voice,
-            "comp_len": comp_len,
-            "kick": clean(main_a_drums.get("kick", "")),
-            "snare": clean(main_a_drums.get("snare", "")),
-            "hat": clean(main_a_drums.get("hat", "")),
-            "open": clean(main_a_drums.get("open", "")),
-            "crash": clean(main_a_drums.get("crash", "")),
-            "comp": clean(main_a_comp),
-            "bass": main_a_bass,
-        }
-        bsec = {}
-        changed = False
-        for k in ["kick","snare","hat","open","crash","comp"]:
-            val = clean(main_b_drums.get(k, "")) if k!="comp" else clean(main_b_comp)
-            base = style[k] if k!="comp" else style["comp"]
-            if val != base:
+
+        a_drums, a_bass, a_comp, a_notes = get_sec("main_a")
+        b_drums, b_bass, b_comp, b_notes = get_sec("main_b")
+        style = copy.deepcopy(ed.get("_extra", {}))
+        raw_vols = ed.get("drum_vols") or {}
+        drum_vols = {}
+        for dk in ("kick", "snare", "rim", "hat", "open", "crash"):
+            try:
+                v = max(0.0, min(1.0, float(raw_vols.get(dk, 1.0))))
+            except (TypeError, ValueError):
+                v = 1.0
+            drum_vols[dk] = round(v, 2)
+        raw_note_vols = ed.get("note_vols") or {}
+        note_vols = {}
+        for track in NOTE_TRACKS:
+            try:
+                v = max(0.0, min(1.0, float(raw_note_vols.get(track, 1.0))))
+            except (TypeError, ValueError):
+                v = 1.0
+            note_vols[track] = round(v, 2)
+        style.update({
+            "name": ed.get("name", "Untitled"),
+            "bpm": ed.get("bpm", 120),
+            "len": ed.get("len", 16),
+            "comp_voice": ed.get("comp_voice", "piano"),
+            "comp_len": ed.get("comp_len", 2),
+            "kick": clean(a_drums.get("kick", "")),
+            "snare": clean(a_drums.get("snare", "")),
+            "rim": clean(a_drums.get("rim", "")),
+            "hat": clean(a_drums.get("hat", "")),
+            "open": clean(a_drums.get("open", "")),
+            "crash": clean(a_drums.get("crash", "")),
+            "comp": clean(a_comp),
+            "bass": copy.deepcopy(a_bass),
+            "melody_voice": ed.get("melody_voice", "piano"),
+            "melody2_voice": ed.get("melody2_voice", "ep"),
+            "phrase_voice": ed.get("phrase_voice", "strings"),
+            "drum_vols": drum_vols,
+            "note_vols": note_vols,
+            "drum_kit": ed.get("drum_kit", DEFAULT_DRUM_SET),
+            "intro_bars": int(ed.get("intro_bars", 1)),
+            "ending_bars": int(ed.get("ending_bars", 1)),
+            "fill_len": int(ed.get("fill_len", 4)),
+        })
+        if ed.get("bass_voice") and ed.get("bass_voice") != "bass":
+            style["bass_voice"] = ed["bass_voice"]
+        for track in NOTE_TRACKS:
+            style[track] = copy.deepcopy(a_notes.get(track, []))
+
+        bsec = copy.deepcopy(ed.get("_b_extra", {}))
+        if ed.get("comp_voice") != ed.get("_orig_comp_voice"):
+            bsec.pop("comp_voice", None)
+        if ed.get("comp_len") != ed.get("_orig_comp_len"):
+            bsec.pop("comp_len", None)
+        changed = bool(bsec)
+        for k in ("kick", "snare", "rim", "hat", "open", "crash"):
+            val = clean(b_drums.get(k, ""))
+            if val != style[k]:
                 changed = True
                 bsec[k] = val
-        if main_b_bass != main_a_bass:
+        if clean(b_comp) != style["comp"]:
             changed = True
-            bsec["bass"] = main_b_bass
+            bsec["comp"] = clean(b_comp)
+        if b_bass != a_bass:
+            changed = True
+            bsec["bass"] = copy.deepcopy(b_bass)
+        for track in NOTE_TRACKS:
+            if b_notes.get(track) != a_notes.get(track):
+                changed = True
+                bsec[track] = copy.deepcopy(b_notes.get(track, []))
         if changed:
             style["B"] = bsec
-        # export intro / fill / ending patterns
-        for sec in ["intro", "fill", "ending"]:
-            drums, bass, comp = get_sec(sec)
+
+        for sec in ("intro", "fill", "ending"):
+            drums, bass, comp, notes = get_sec(sec)
             sec_dict = {
-                "kick": clean(drums.get("kick","")),
-                "snare": clean(drums.get("snare","")),
-                "hat": clean(drums.get("hat","")),
-                "open": clean(drums.get("open","")),
-                "crash": clean(drums.get("crash","")),
-                "bass": bass,
+                "kick": clean(drums.get("kick", "")),
+                "snare": clean(drums.get("snare", "")),
+                "rim": clean(drums.get("rim", "")),
+                "hat": clean(drums.get("hat", "")),
+                "open": clean(drums.get("open", "")),
+                "crash": clean(drums.get("crash", "")),
+                "bass": copy.deepcopy(bass),
                 "comp": clean(comp),
             }
-            # prune empty sections to keep file small
-            if any(sec_dict[k] for k in ["kick","snare","hat","open","crash","comp"]) or sec_dict["bass"]:
+            for track in NOTE_TRACKS:
+                sec_dict[track] = copy.deepcopy(notes.get(track, []))
+            if (any(sec_dict[k] and "x" in sec_dict[k]
+                    for k in ("kick", "snare", "rim", "hat", "open", "crash", "comp"))
+                    or sec_dict["bass"]
+                    or any(sec_dict[k] for k in NOTE_TRACKS)):
                 style[sec] = sec_dict
         return style
 
@@ -1429,240 +1758,13 @@ class App:
         self.style_editor_load_mode = True
         self._open_list("style")
 
-    def _style_editor_mouse_down(self, pos):
-        if hasattr(self, "_style_editor_name_rect") and self._style_editor_name_rect.collidepoint(pos):
-            self.dialog = {"kind": "style_rename", "text": self.style_editor_data.get("name","Untitled"), "select_all": True, "error": ""}
-            return
-        if hasattr(self, "_style_editor_test_rect") and self._style_editor_test_rect.collidepoint(pos):
-            style_dict = self._editor_data_to_style(self.style_editor_data)
-            self.engine.select_style_dict(style_dict)
-            self._update_ui()
-            return
-        if hasattr(self, "_style_editor_save_rect") and self._style_editor_save_rect.collidepoint(pos):
-            # Save with user chosen name, ensure unique
-            # Convert editor data to engine style format
-            style_dict = self._editor_data_to_style(self.style_editor_data)
-            styles = load_user_styles()
-            base_name = style_dict.get("name", "Untitled")
-            name = base_name
-            counter = 1
-            existing_names = {s.get("name") for s in styles}
-            while name in existing_names:
-                name = f"{base_name} copy {counter}"
-                counter += 1
-            style_dict["name"] = name
-            styles.append(style_dict)
-            save_user_styles(styles)
-            # Select the newly saved style
-            self.engine.select_style_dict(style_dict)
-            self._close_style_editor()
-            return
-        if hasattr(self, "_style_editor_delete_rect") and self._style_editor_delete_rect.collidepoint(pos):
-            # Delete user style with matching name
-            name = self.style_editor_data.get("name")
-            if name:
-                styles = load_user_styles()
-                new_styles = [s for s in styles if s.get("name") != name]
-                if len(new_styles) != len(styles):
-                    save_user_styles(new_styles)
-            self._close_style_editor()
-            return
-        if hasattr(self, "_style_editor_cancel_rect") and self._style_editor_cancel_rect.collidepoint(pos):
-            self._close_style_editor()
-            return
-        # instrument tab buttons
-        if hasattr(self, "_style_editor_instrument_tab_rects"):
-            for rect, tab in self._style_editor_instrument_tab_rects:
-                if rect.collidepoint(pos):
-                    self.style_editor_instrument_tab = tab
-                    self._update_ui()
-                    return
-        # section buttons
-        if hasattr(self, "_style_editor_section_rects"):
-            for rect, sec in self._style_editor_section_rects:
-                if rect.collidepoint(pos):
-                    self.style_editor_section = sec
-                    self._update_ui()
-                    return
-        # handle step grid clicks
-        if hasattr(self, "_style_editor_grid_rect") and self._style_editor_grid_rect.collidepoint(pos):
-            if self.style_editor_instrument_tab == "drums":
-                grid_x, grid_y, step_w, step_h = self._style_editor_grid_origin
-                rel_x = pos[0] - grid_x
-                rel_y = pos[1] - grid_y
-                idx = int(rel_x // step_w)
-                ti = int(rel_y // (step_h + 4))
-                steps = self.style_editor_data["len"]
-                tracks = [
-                    ("KICK","drums","kick"),
-                    ("SNARE","drums","snare"),
-                    ("HAT","drums","hat"),
-                    ("OPEN","drums","open"),
-                    ("CRASH","drums","crash"),
-                ]
-                if 0 <= idx < steps and 0 <= ti < len(tracks):
-                    sec = self.style_editor_section
-                    instr = tracks[ti][2]
-                    sec_data = self.style_editor_data["sections"][sec]
-                    if instr in ("kick","snare","hat","open","crash"):
-                        pat = list(sec_data["drums"].get(instr, "." * steps))
-                    else:
-                        return
-                    if len(pat) < steps:
-                        pat = list("".join(pat).ljust(steps, "."))
-                    cur = pat[idx] if idx < len(pat) else "."
-                    pat[idx] = "x" if cur != "x" else "."
-                    new_pat = "".join(pat[:steps])
-                    sec_data["drums"][instr] = new_pat
-                    self._update_ui()
-            elif self.style_editor_instrument_tab == "bass":
-                grid_x, grid_y, step_w, note_h = self._style_editor_grid_origin
-                rel_x = pos[0] - grid_x
-                rel_y = pos[1] - grid_y
-                idx = int(rel_x // step_w)
-                note_idx = int(rel_y // note_h)
-                steps = self.style_editor_data["len"]
-                note_count = 16
-                if 0 <= idx < steps and 0 <= note_idx < note_count:
-                    sec = self.style_editor_section
-                    sec_data = self.style_editor_data["sections"][sec]
-                    bass_list = sec_data.get("bass", [])
-                    midi_note = 36 + note_idx
-                    hit_note = None
-                    hit_type = None
-                    hit_entry = None
-                    for e in bass_list:
-                        pos_n = e[0]
-                        note_n = e[1]
-                        length_n = e[2] if len(e) > 2 else 1
-                        fade_in = e[3] if len(e) > 3 else 0
-                        fade_out = e[4] if len(e) > 4 else 0
-                        if note_n != midi_note:
-                            continue
-                        bar_x = grid_x + pos_n * step_w + 2
-                        bar_y = grid_y + note_idx * note_h + 2
-                        bar_w = step_w * min(length_n, steps - pos_n) - 4
-                        bar_h = note_h - 4
-                        bar_rect = pygame.Rect(bar_x, bar_y, bar_w, bar_h)
-                        if bar_rect.collidepoint(pos):
-                            handle_w, handle_h = 8, 10
-                            in_handle_rect = pygame.Rect(bar_x - handle_w//2, bar_y + bar_h//2 - handle_h//2, handle_w, handle_h)
-                            out_handle_rect = pygame.Rect(bar_x + bar_w - handle_w//2, bar_y + bar_h//2 - handle_h//2, handle_w, handle_h)
-                            if in_handle_rect.collidepoint(pos):
-                                hit_note = e
-                                hit_type = "fade_in"
-                                hit_entry = e
-                                break
-                            if out_handle_rect.collidepoint(pos):
-                                hit_note = e
-                                hit_type = "fade_out"
-                                hit_entry = e
-                                break
-                            hit_note = e
-                            hit_type = "bar"
-                            hit_entry = e
-                            break
-                    if hit_note:
-                        if hit_type == "fade_in":
-                            self._style_editor_bass_fade_drag = {"entry": hit_entry, "type": "fade_in"}
-                        elif hit_type == "fade_out":
-                            self._style_editor_bass_fade_drag = {"entry": hit_entry, "type": "fade_out"}
-                        else:
-                            start_pos = hit_entry[0]
-                            new_bass = [e for e in bass_list if not (e is hit_entry)]
-                            sec_data["bass"] = new_bass
-                            self._style_editor_bass_drag = {"pos": start_pos, "note": midi_note}
-                            sec_data.setdefault("bass", []).append([start_pos, midi_note, 1, 0, 0])
-                    else:
-                        sec_data.setdefault("bass", [])
-                        sec_data["bass"] = [e for e in sec_data["bass"] if not (e[0] == idx and e[1] == midi_note)]
-                        sec_data["bass"].append([idx, midi_note, 1, 0, 0])
-                        self._style_editor_bass_drag = {"pos": idx, "note": midi_note}
-                    self._update_ui()
-
-    def _style_editor_mouse_move(self, pos):
-        if self.style_editor_instrument_tab != "bass" or not self.style_editor_open:
-            return
-        fade_drag = self._style_editor_bass_fade_drag
-        if fade_drag:
-            grid_x, grid_y, step_w, note_h = self._style_editor_grid_origin
-            entry = fade_drag["entry"]
-            typ = fade_drag["type"]
-            pos_n = entry[0]
-            note_n = entry[1]
-            length_n = entry[2] if len(entry) > 2 else 1
-            note_idx = note_n - 36
-            if not (0 <= note_idx < 16):
-                return
-            bar_x = grid_x + pos_n * step_w + 2
-            bar_w = step_w * min(length_n, self.style_editor_data["len"] - pos_n) - 4
-            if typ == "fade_in":
-                rel = max(0, pos[0] - bar_x)
-                fade_steps = max(0, min(length_n, int(rel / step_w)))
-                if len(entry) < 5:
-                    entry.extend([0, 0])
-                entry[3] = fade_steps
-            else:
-                rel_right = max(0, bar_x + bar_w - pos[0])
-                fade_steps = max(0, min(length_n, int(rel_right / step_w)))
-                if len(entry) < 5:
-                    entry.extend([0, 0])
-                entry[4] = fade_steps
-            self._update_ui()
-            return
-        drag = self._style_editor_bass_drag
-        if not drag:
-            return
-        grid_x, grid_y, step_w, note_h = self._style_editor_grid_origin
-        rel_x = pos[0] - grid_x
-        rel_y = pos[1] - grid_y
-        idx = int(rel_x // step_w)
-        note_idx = int(rel_y // note_h)
-        steps = self.style_editor_data["len"]
-        note_count = 16
-        if not (0 <= note_idx < note_count):
-            return
-        midi_note = 36 + note_idx
-        sec = self.style_editor_section
-        sec_data = self.style_editor_data["sections"][sec]
-        bass_list = sec_data.get("bass", [])
-        start_pos = drag["pos"]
-        start_note = drag["note"]
-        if midi_note != start_note:
-            self._style_editor_bass_drag = None
-            self._update_ui()
-            return
-        new_len = max(1, idx - start_pos + 1)
-        max_len = steps - start_pos
-        new_len = max(1, min(new_len, max_len))
-        new_bass = [e for e in bass_list if not (e[0] == start_pos and e[1] == start_note)]
-        new_bass.append([start_pos, start_note, new_len, 0, 0])
-        sec_data["bass"] = new_bass
-        self._update_ui()
-
-    def _style_editor_mouse_up(self, pos):
-        if self._style_editor_bass_drag:
-            self._style_editor_bass_drag = None
-        if self._style_editor_bass_fade_drag:
-            self._style_editor_bass_fade_drag = None
-        self._update_ui()
-
-    def _close_style_editor(self):
-        self.style_editor_open = False
-        self.style_editor_data = None
-        self._update_ui()
-
-    def _commit_style_rename(self):
-        if self.style_editor_data is not None and self.dialog and "edit_buffer" in self.dialog:
-            new_name = self.dialog["edit_buffer"].strip() or self.style_editor_data.get("name","Untitled")
-            self.style_editor_data["name"] = new_name
-            self.dialog = None
-            self._update_ui()
-
-
     def _refresh_plugin_hits(self):
-        entries = self.synth.plugin_entries(self.plugin_search)
-        all_entries = self.synth.plugin_entries()
+        try:
+            entries = self.synth.plugin_entries(self.plugin_search)
+            all_entries = self.synth.plugin_entries()
+        except Exception as exc:
+            print("Plugin manager list unavailable (%s)." % exc)
+            entries, all_entries = [], []
         self.plugin_total = len(all_entries)
         self.plugin_added = sum(1 for entry in all_entries if entry["added"])
         self.plugin_rows = len(entries)
@@ -1677,11 +1779,21 @@ class App:
             self.plugin_hits.append((rect, edit, action, entry))
 
     def _plugin_toggle(self, key, added):
-        if added:
-            self.synth.remove_instrument(key)
-        else:
-            self.synth.add_instrument(key)
-        self.engine.refresh_voices()
+        try:
+            if added:
+                self.synth.remove_instrument(key)
+            else:
+                self.synth.add_instrument(key)
+            self.engine.refresh_voices()
+        except Exception as exc:
+            print("Plugin toggle failed for %s (%s)." % (key, exc))
+            self._notify("Could not change that plugin.", 3.0)
+        cleanup = getattr(self.synth, "cleanup_previews", None)
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception:
+                pass
         self._refresh_plugin_hits()
         self._update_ui()
 
@@ -1714,7 +1826,8 @@ class App:
             self.plugin_search = ""
         else:
             ch = event.unicode
-            if not ch or len(ch) != 1 or not ch.isprintable():
+            if (not ch or len(ch) != 1 or not ch.isprintable()
+                    or self.text_input_active):
                 return
             self.plugin_search_focus = True
             self.plugin_search += ch
@@ -1727,8 +1840,9 @@ class App:
             return
         self.plugin_search_focus = self._plugin_search_rect().collidepoint(pos)
         for _, edit, action, entry in self.plugin_hits:
-            if entry["added"] and edit.collidepoint(pos):
-                self._open_plugin_editor(entry["key"], entry["label"])
+            if edit.collidepoint(pos):
+                self._open_plugin_editor(
+                    entry["key"], entry["label"], preview=not entry["added"])
                 return
             if action.collidepoint(pos):
                 self._plugin_toggle(entry["key"], entry["added"])
@@ -1743,15 +1857,88 @@ class App:
     def _plugin_editor_close_rect(self):
         return pygame.Rect(1004, 110, 96, 26)
 
-    def _open_plugin_editor(self, key, label):
+    def _plugin_editor_test_rect(self):
+        return pygame.Rect(894, 110, 100, 26)
+
+    def _plugin_editor_add_rect(self):
+        return pygame.Rect(784, 110, 100, 26)
+
+    def _notify(self, text, seconds=3.0):
+        self.notice_msg = text
+        self.notice_until = time.time() + seconds
+
+    def _open_plugin_editor(self, key, label, preview=False):
+        # Only one preview instrument should be alive at a time.  Preview
+        # instances are full Audio Unit / VST objects and leaving many of them
+        # loaded is a common cause of crashes in the plugin manager.
+        cleanup = getattr(self.synth, "cleanup_previews", None)
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception:
+                pass
+        # VST3 instruments run in their own host process and show their own
+        # native window; Audio Units use the parameter panel below.
+        show_window = getattr(self.synth, "show_plugin_window", None)
+        if show_window is not None:
+            try:
+                opened = show_window(key, preview=preview)
+            except TypeError:
+                try:
+                    opened = show_window(key)
+                except Exception as exc:
+                    print("Plugin window failed for %s (%s)." % (key, exc))
+                    opened = False
+            except Exception as exc:
+                print("Plugin window failed for %s (%s)." % (key, exc))
+                opened = False
+            if opened:
+                err_fn = getattr(self.synth, "plugin_error", None)
+                err = err_fn(key) if err_fn is not None else None
+                if err:
+                    self._notify(err, 4.0)
+                else:
+                    if preview:
+                        self.pending_preview_key = key
+                        self._notify("Previewing %s..." % label, 3.0)
+                    else:
+                        self._notify("Opening %s..." % label, 2.0)
+                return
         self.plugin_editor_open = True
         self.plugin_editor_key = key
         self.plugin_editor_label = label
+        self.plugin_editor_preview = bool(preview)
         self.plugin_editor_scroll = 0
         self.plugin_editor_drag = None
         self.plugin_editor_refresh = 0.0
-        self.synth.ensure_instrument(key)
-        self.plugin_editor_params = self.synth.plugin_parameters(key)
+        try:
+            self.synth.ensure_instrument(key, preview=preview)
+        except TypeError:
+            try:
+                self.synth.ensure_instrument(key)
+            except Exception as exc:
+                print("Plugin %s could not start (%s)." % (key, exc))
+        except Exception as exc:
+            print("Plugin %s could not start (%s)." % (key, exc))
+        try:
+            self.plugin_editor_params = self.synth.plugin_parameters(
+                key, preview=preview)
+        except TypeError:
+            try:
+                self.plugin_editor_params = self.synth.plugin_parameters(key)
+            except Exception as exc:
+                print("Plugin parameters unavailable (%s)." % exc)
+                self.plugin_editor_params = []
+        except Exception as exc:
+            print("Plugin parameters unavailable (%s)." % exc)
+            self.plugin_editor_params = []
+        if preview:
+            preview_fn = getattr(self.synth, "preview_note", None)
+            if preview_fn is not None:
+                try:
+                    preview_fn(key)
+                except Exception as exc:
+                    print("Plugin preview failed (%s)." % exc)
         self._refresh_plugin_editor_rows()
         self._update_ui()
 
@@ -1763,8 +1950,11 @@ class App:
             return
         self.plugin_editor_refresh = now
         for param in self.plugin_editor_params:
-            value = self.synth.plugin_parameter_value(self.plugin_editor_key,
-                                                      param["id"])
+            try:
+                value = self.synth.plugin_parameter_value(
+                    self.plugin_editor_key, param["id"])
+            except Exception:
+                value = None
             if value is not None:
                 param["value"] = value
 
@@ -1772,10 +1962,15 @@ class App:
         self.plugin_editor_open = False
         self.plugin_editor_key = None
         self.plugin_editor_label = ""
+        self.plugin_editor_preview = False
         self.plugin_editor_params = []
         self.plugin_editor_rows = []
         self.plugin_editor_drag = None
         self.plugin_editor_refresh = 0.0
+        if not self.plugin_manager_open:
+            cleanup = getattr(self.synth, "cleanup_previews", None)
+            if cleanup is not None:
+                cleanup()
         self._update_ui()
 
     def _refresh_plugin_editor_rows(self):
@@ -1810,6 +2005,23 @@ class App:
     def _plugin_editor_mouse_down(self, pos):
         if self._plugin_editor_close_rect().collidepoint(pos):
             self._close_plugin_editor()
+            return
+        if self._plugin_editor_test_rect().collidepoint(pos):
+            preview_fn = getattr(self.synth, "preview_note", None)
+            if preview_fn is not None and self.plugin_editor_key:
+                preview_fn(self.plugin_editor_key)
+            return
+        if (self.plugin_editor_preview
+                and self._plugin_editor_add_rect().collidepoint(pos)):
+            key = self.plugin_editor_key
+            if key:
+                self.synth.add_instrument(key)
+                self.engine.refresh_voices()
+                if self.plugin_manager_open:
+                    self._refresh_plugin_hits()
+                self.plugin_editor_preview = False
+                self._notify("Added %s" % self.plugin_editor_label, 2.5)
+                self._update_ui()
             return
         for rect, track, position in self.plugin_editor_rows:
             if track.inflate(0, 16).collidepoint(pos):
@@ -2066,7 +2278,7 @@ class App:
             self.edit_select_all = False
             return
         ch = e.unicode
-        if not ch or len(ch) != 1:
+        if not ch or len(ch) != 1 or self.text_input_active:
             return
         if ch.isdigit():
             if self.edit_select_all:
@@ -2086,10 +2298,14 @@ class App:
             if self._list_back_rect().collidepoint(pos):
                 self._close_list()
                 return
+            if (self.list_overlay == "style"
+                    and self.import_style_rect.collidepoint(pos)):
+                self._import_style_file()
+                return
             layout = self._list_layout(self.list_overlay)
             box = layout[0]
-            nav_left_rect = pygame.Rect(box.left + 20, box.top + 10, 24, 24)
-            nav_right_rect = pygame.Rect(box.right - 44, box.top + 10, 24, 24)
+            nav_left_rect = pygame.Rect(box.right - 182, box.top + 8, 24, 24)
+            nav_right_rect = pygame.Rect(box.right - 152, box.top + 8, 24, 24)
             if nav_left_rect.collidepoint(pos):
                 if self.list_scroll > 0:
                     self.list_scroll = max(0, self.list_scroll - self.list_visible_rows)
@@ -2136,6 +2352,11 @@ class App:
                     return
         if self.harmony_toggle.collidepoint(pos):
             self._toggle_harmony()
+            return
+        if (self.state.get("voice", "").startswith(("vst3:", "au:"))
+                and self.voice_ui_rect.collidepoint(pos)):
+            voice = self.state["voice"]
+            self._open_plugin_editor(voice, self.engine.voice_label(voice))
             return
         for knob in self.knobs:
             if knob.rect.collidepoint(pos):
@@ -2196,8 +2417,15 @@ class App:
             if abs(dy) >= 3:
                 drag["moved"] = True
             if drag["moved"]:
-                step = {"tempo": 2.0, "volume": 2.0,
-                        "transpose": 8.0}[drag["key"]]
+                step = {
+                    "tempo": 2.0,
+                    "volume": 2.0,
+                    "transpose": 8.0,
+                    "melody_vol": 2.0,
+                    "comp_vol": 2.0,
+                    "pad_vol": 2.0,
+                    "bass_vol": 2.0,
+                }.get(drag["key"], 2.0)
                 self._set_param_value(drag["key"],
                                       drag["start_value"] + dy / step)
             return
@@ -2226,8 +2454,22 @@ class App:
             if knob.rect.collidepoint(pos):
                 knob.nudge(direction)
                 return
+        pkey = self._param_at(pos)
+        if pkey is not None:
+            step = 1 if pkey == "transpose" else 2
+            self._set_param_value(pkey, self._param_value(pkey) + direction * step)
+            return
 
     def _event(self, e):
+        if e.type == getattr(pygame, "TEXTINPUT", -1):
+            self._handle_text_input(getattr(e, "text", ""))
+            return
+        if e.type == getattr(pygame, "TEXTEDITING", -1):
+            return
+        drop_event = getattr(pygame, "DROPFILE", -1)
+        if e.type == drop_event and e.type != -1:
+            self._import_style_file(getattr(e, "file", ""))
+            return
         if e.type == pygame.QUIT:
             self.running = False
         elif self.dialog is not None:
@@ -2237,12 +2479,7 @@ class App:
                 self._dialog_key(e)
             return
         elif self.style_editor_open:
-            if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
-                self._style_editor_mouse_down(e.pos)
-            elif e.type == pygame.MOUSEMOTION:
-                self._style_editor_mouse_move(e.pos)
-            elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
-                self._style_editor_mouse_up(e.pos)
+            self.style_editor.handle_event(e)
             return
         elif self.plugin_editor_open:
             if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
@@ -2322,135 +2559,193 @@ class App:
     # ------------------------------------------------------------------
     def _draw_lcd_toggles(self, sc):
         mouse = pygame.mouse.get_pos()
-        for rect, label, on in (
-                (self.harmony_toggle, "HARMONY", self.harmony),):
-            hover = rect.collidepoint(mouse)
-            fill = "#0c2d3b" if on else (
-                "#123442" if hover else "#0a202b")
-            edge = "#2f657b" if on else (
-                "#3fb6ff" if hover else "#173646")
-            pygame.draw.rect(sc, fill, rect, border_radius=9)
-            pygame.draw.rect(sc, edge, rect, 1, border_radius=9)
-            led = (rect.x + 10, rect.centery)
-            if on:
-                pygame.draw.circle(sc, "#1d5c3e", led, 6)
-                pygame.draw.circle(sc, "#45e07d", led, 4)
-            else:
-                pygame.draw.circle(sc, "#2a4a5a", led, 4, 1)
-            color = "#dff9ff" if on else (
-                "#9fc7d8" if hover else "#5f8fa5")
-            self.text(label, 8, color, True, (rect.x + 19, rect.y + 4))
+        rect, label, on = (self.harmony_toggle, "HARMONY", self.harmony)
+        hover = rect.collidepoint(mouse)
+        fill = "#173c0a" if on else ("#9cc921" if hover else "#a7d823")
+        edge = "#0c2405" if on else ("#294d10" if hover else "#5b8618")
+        pygame.draw.rect(sc, fill, rect, border_radius=8)
+        pygame.draw.rect(sc, edge, rect, 1, border_radius=8)
+        led = (rect.x + 9, rect.centery)
+        if on:
+            pygame.draw.circle(sc, "#498718", led, 5)
+            pygame.draw.circle(sc, "#c9f23a", led, 3)
+        else:
+            pygame.draw.circle(sc, "#4e7614", led, 3, 1)
+        color = "#ccf032" if on else ("#0c2405" if hover else "#294d10")
+        self.text(label, 8, color, True, (rect.x + 17, rect.y + 3))
+
+        voice = self.state.get("voice", "")
+        if voice.startswith(("vst3:", "au:")):
+            urect = self.voice_ui_rect
+            uhover = urect.collidepoint(mouse)
+            pygame.draw.rect(sc, "#102c07" if uhover else "#173c0a",
+                             urect, border_radius=8)
+            pygame.draw.rect(sc, "#0c2405", urect, 1, border_radius=8)
+            self.text("OPEN UI", 8, "#ccf032", True, urect.center, center=True)
 
     def _draw_lcd_params(self, sc):
         mouse = pygame.mouse.get_pos()
-        for key, x, value_x, label in self.param_fields:
-            rect = self.param_hitboxes[key]
+        pct_keys = ("volume", "melody_vol", "comp_vol", "pad_vol", "bass_vol")
+        for key, label, sub, rect in self.param_fields:
             dragging = (self.param_drag is not None and
                         self.param_drag["key"] == key)
-            hover = rect.collidepoint(mouse) and self.edit_param != key
-            if dragging or hover:
-                pygame.draw.rect(sc, "#0c2d3b", rect, border_radius=5)
-                pygame.draw.rect(sc, "#3fb6ff" if dragging else "#1d4a60",
-                                 rect, 1, border_radius=5)
-            self.text(label, 9, "#5f8fa5", True, (x, 217))
-            if self.edit_param == key:
-                display = self.edit_buffer
-                if key == "volume" and display:
-                    display += "%"
-                surf = self.text(display or " ", 18, "#dff9ff", True,
-                                 mono=True)
-                rect = pygame.Rect(value_x - 5, 209,
-                                   max(44, surf.get_width() + 10), 27)
-                pygame.draw.rect(sc, "#0c2d3b", rect, border_radius=5)
-                pygame.draw.rect(sc, "#3fb6ff", rect, 1, border_radius=5)
-                self.text(display, 18, "#dff9ff", True, (value_x, 212),
-                          mono=True)
-                if (pygame.time.get_ticks() // 450) % 2 == 0:
-                    cx = value_x + surf.get_width() + 2
-                    pygame.draw.line(sc, "#8be9ff", (cx, 214), (cx, 229), 2)
+            editing = (self.edit_param == key)
+            hover = rect.collidepoint(mouse) and not editing
+            if editing or dragging:
+                fill, edge = "#93c21c", "#173c0a"
+            elif hover:
+                fill, edge = "#9ec921", "#335e12"
             else:
-                self.text(self.view.get(key, ""), 18, "#8be9ff", True,
-                          (value_x, 212), mono=True)
+                fill, edge = "#a8d922", "#5f8a18"
+            pygame.draw.rect(sc, fill, rect, border_radius=5)
+            pygame.draw.rect(sc, edge, rect, 1, border_radius=5)
+
+            is_mixer = key in ("melody_vol", "comp_vol", "pad_vol", "bass_vol")
+            if not is_mixer:
+                self.text(label, 8, "#2c5411", True, (rect.x + 10, rect.y + 7))
+                if editing:
+                    display = self.edit_buffer
+                    if key == "volume" and display:
+                        display += "%"
+                    surf = self.text(display or " ", 18, "#0c2405", True,
+                                     mono=True)
+                    eb = pygame.Rect(rect.x + 8, rect.y + 23,
+                                     max(52, min(rect.w - 16, surf.get_width() + 12)), 26)
+                    pygame.draw.rect(sc, "#d8f558", eb, border_radius=4)
+                    pygame.draw.rect(sc, "#173c0a", eb, 1, border_radius=4)
+                    self.text(display, 18, "#0c2405", True, (eb.x + 4, eb.y + 2),
+                              mono=True)
+                    if (pygame.time.get_ticks() // 450) % 2 == 0:
+                        cx = min(eb.right - 4, eb.x + 6 + surf.get_width())
+                        pygame.draw.line(sc, "#0c2405", (cx, eb.y + 4), (cx, eb.bottom - 4), 2)
+                else:
+                    self.text(self.view.get(key, ""), 18, "#0c2405", True,
+                              (rect.x + 10, rect.y + 25), mono=True)
+                self.text(sub, 7, "#3b6616", True, (rect.x + 10, rect.bottom - 14))
+            else:
+                self.text(label, 8, "#2c5411", True, (rect.x + 10, rect.y + 8))
+                if editing:
+                    display = self.edit_buffer + ("%" if self.edit_buffer else "")
+                    surf = self.text(display or " ", 13, "#0c2405", True, mono=True)
+                    eb = pygame.Rect(rect.right - max(46, surf.get_width() + 10) - 8,
+                                     rect.y + 4,
+                                     max(46, surf.get_width() + 10), 20)
+                    pygame.draw.rect(sc, "#d8f558", eb, border_radius=4)
+                    pygame.draw.rect(sc, "#173c0a", eb, 1, border_radius=4)
+                    self.text(display, 13, "#0c2405", True, (eb.x + 4, eb.y + 2),
+                              mono=True)
+                else:
+                    self.text(self.view.get(key, ""), 13, "#0c2405", True,
+                              (rect.right - 10, rect.y + 13), right=True, mono=True)
+                val = self._param_value(key) / 100.0
+                bar = pygame.Rect(rect.x + 10, rect.bottom - 13, rect.w - 20, 6)
+                pygame.draw.rect(sc, "#94c41c", bar, border_radius=3)
+                pygame.draw.rect(sc, "#4e7614", bar, 1, border_radius=3)
+                fill_w = int(round((bar.w - 2) * max(0.0, min(1.0, val))))
+                if fill_w > 0:
+                    fill_r = pygame.Rect(bar.x + 1, bar.y + 1, fill_w, bar.h - 2)
+                    pygame.draw.rect(sc, "#1d450d" if val > 0.0 else "#5f8a18",
+                                     fill_r, border_radius=2)
+                    if fill_w > 4:
+                        pygame.draw.rect(sc, "#0c2405",
+                                         (fill_r.right - 3, fill_r.y, 3, fill_r.h),
+                                         border_radius=1)
 
     # ------------------------------------------------------------------
     def _draw_mode_choices(self, sc):
-        mode = self.state["mode"]
-        mouse = pygame.mouse.get_pos()
-        prefix_x, single_x = self.mode_line
-        y = 258
-        self.text("CHORD CONTROL :", 9, "#5f8fa5", True, (prefix_x, y))
-        hover = self.mode_hits["s"].collidepoint(mouse)
-        color = "#8be9ff"
-        surf = self.text("SINGLE FINGER", 9, color, True, (single_x, y))
-        pygame.draw.line(sc, "#3fb6ff",
-                         (single_x, y + 12),
-                         (single_x + surf.get_width(), y + 12), 1)
+        prefix_x, single_x, mode_text = self.mode_line
+        y = 269
+        self.text("CHORD CONTROL :", 8, "#2c5411", True, (prefix_x, y))
+        surf = self.text(mode_text, 8, "#0c2405", True, (single_x, y))
+        pygame.draw.line(sc, "#4e7614",
+                         (single_x, y + 11),
+                         (single_x + surf.get_width(), y + 11), 1)
 
     # ------------------------------------------------------------------
     @staticmethod
     def _list_back_rect():
-        return pygame.Rect(573, 69, 22, 22)
+        return pygame.Rect(634, 76, 24, 24)
 
     def _draw_list_overlay(self, sc):
         kind = self.list_overlay
         layout = self._list_layout(kind)
         box = layout[0]
-        pygame.draw.rect(sc, "#071820", box, border_radius=6)
-        pygame.draw.rect(sc, "#2f657b", box, 1, border_radius=6)
+        pygame.draw.rect(sc, "#b8e424", box, border_radius=6)
+        pygame.draw.rect(sc, "#173c0a", box, 2, border_radius=6)
         title = "SELECT STYLE" if kind == "style" else "SELECT VOICE OR PLUGIN"
-        self.text(title, 12, "#dff9ff", True, (62, 78))
+        self.text(title, 12, "#0c2405", True, (62, 78))
         mouse = pygame.mouse.get_pos()
-        # navigation buttons
-        nav_left_rect = pygame.Rect(box.left + 20, box.top + 10, 24, 24)
-        nav_right_rect = pygame.Rect(box.right - 44, box.top + 10, 24, 24)
-        items_total = len(self._list_items())
-        cols = layout[3]
-        visible_items = cols * self.list_visible_rows
-        has_more = items_total > visible_items
+        # navigation buttons cleanly placed on the right, away from title and close
+        nav_left_rect = pygame.Rect(box.right - 182, box.top + 8, 24, 24)
+        nav_right_rect = pygame.Rect(box.right - 152, box.top + 8, 24, 24)
         left_enabled = self.list_scroll > 0
-        right_enabled = self.list_rows > self.list_visible_rows and self.list_scroll < (self.list_rows - self.list_visible_rows)
-        for btn_rect, label in ((nav_left_rect, "<"), (nav_right_rect, ">")):
-            hot = btn_rect.collidepoint(mouse)
-            fill = "#123442" if hot and (left_enabled if btn_rect is nav_left_rect else right_enabled) else "#0a202b"
-            edge = "#3fb6ff" if hot and (left_enabled if btn_rect is nav_left_rect else right_enabled) else "#2f657b"
-            ink = "#dff9ff" if hot and (left_enabled if btn_rect is nav_left_rect else right_enabled) else "#89b4c4"
+        right_enabled = (self.list_rows > self.list_visible_rows
+                         and self.list_scroll < (self.list_rows - self.list_visible_rows))
+        for btn_rect, label, enabled in ((nav_left_rect, "<", left_enabled),
+                                         (nav_right_rect, ">", right_enabled)):
+            hot = enabled and btn_rect.collidepoint(mouse)
+            fill = "#173c0a" if hot else "#a3d420"
+            edge = "#0c2405" if hot else ("#3b6616" if enabled else "#7ea81d")
+            ink = "#ccf032" if hot else ("#0c2405" if enabled else "#6d9819")
             pygame.draw.rect(sc, fill, btn_rect, border_radius=4)
             pygame.draw.rect(sc, edge, btn_rect, 1, border_radius=4)
-            self.text(label, 12, ink, True, (btn_rect.centerx, btn_rect.centery))
+            self.text(label, 12, ink, True, btn_rect.center, center=True)
+        page_str = "%d/%d" % (self.list_scroll // max(1, self.list_visible_rows) + 1,
+                              max(1, int(math.ceil(self.list_rows / float(max(1, self.list_visible_rows))))))
+        self.text(page_str, 8, "#2c5411", True, (box.right - 122, box.top + 20),
+                  center=False)
+        if kind == "style":
+            imp = self.import_style_rect
+            imp_hot = imp.collidepoint(mouse)
+            pygame.draw.rect(sc, "#173c0a" if imp_hot else "#a3d420",
+                             imp, border_radius=4)
+            pygame.draw.rect(sc, "#0c2405" if imp_hot else "#3b6616",
+                             imp, 1, border_radius=4)
+            self.text("IMPORT .STY", 9, "#ccf032" if imp_hot else "#0c2405",
+                      True, imp.center, center=True)
         back = self._list_back_rect()
         back_hot = back.collidepoint(mouse)
-        back_fill = "#123442" if back_hot else "#0a202b"
-        back_edge = "#3fb6ff" if back_hot else "#2f657b"
-        back_ink = "#dff9ff" if back_hot else "#89b4c4"
-        cx, cy = 584, 80
-        pygame.draw.circle(sc, back_fill, (cx, cy), 8)
-        pygame.draw.circle(sc, back_edge, (cx, cy), 8, 1)
-        pygame.draw.line(sc, back_ink, (cx + 3, cy), (cx - 3, cy), 2)
-        pygame.draw.line(sc, back_ink, (cx - 3, cy), (cx, cy - 3), 2)
-        pygame.draw.line(sc, back_ink, (cx - 3, cy), (cx, cy + 3), 2)
-        self.text("ESC TO CLOSE", 8, "#4f7385", True, (658, 80), right=True)
-        pygame.draw.line(sc, "#1d4354", (60, 96), (660, 96), 1)
-        current = (self.engine.style_index if kind == "style"
-                   else self.engine.melody_voice)
+        back_fill = "#173c0a" if back_hot else "#a3d420"
+        back_edge = "#0c2405" if back_hot else "#3b6616"
+        back_ink = "#ccf032" if back_hot else "#0c2405"
+        cx, cy = back.center
+        pygame.draw.circle(sc, back_fill, (cx, cy), 9)
+        pygame.draw.circle(sc, back_edge, (cx, cy), 9, 1)
+        pygame.draw.line(sc, back_ink, (cx - 3, cy - 3), (cx + 3, cy + 3), 2)
+        pygame.draw.line(sc, back_ink, (cx - 3, cy + 3), (cx + 3, cy - 3), 2)
+        self.text("ESC", 8, "#2c5411", True, (back.x - 6, cy), right=True)
+        pygame.draw.line(sc, "#5f8a18", (60, 102), (660, 102), 1)
+        if kind == "style":
+            if self.engine._custom_style is not None:
+                cname = self.engine._custom_style.get("name")
+                current = next(
+                    (v for _, v, lbl in self.list_hits
+                     if isinstance(v, tuple) and v[0] == "user" and lbl == cname),
+                    None,
+                )
+            else:
+                current = ("builtin", self.engine.style_index)
+        else:
+            current = self.engine.melody_voice
         for rect, value, label in self.list_hits:
             active = value == current
             hover = rect.collidepoint(mouse)
             if active:
-                fill, border = "#0c2d3b", "#3fb6ff"
+                fill, border = "#173c0a", "#0c2405"
             elif hover:
-                fill, border = "#123442", "#2a647d"
+                fill, border = "#98c91d", "#2c5411"
             else:
-                fill, border = "#0a202b", "#12303d"
+                fill, border = "#a8d922", "#5f8a18"
             pygame.draw.rect(sc, fill, rect, border_radius=4)
             pygame.draw.rect(sc, border, rect, 1, border_radius=4)
             if active:
-                pygame.draw.rect(sc, "#3fb6ff",
+                pygame.draw.rect(sc, "#ccf032",
                                  (rect.x + 7, rect.y + 10, 3, rect.h - 20),
                                  border_radius=1)
-            color = "#dff9ff" if active else (
-                "#b9e6ff" if hover else "#89b4c4")
-            size = 12 if kind == "style" else 13
-            self.text(label, size, color, True,
+            color = "#ccf032" if active else "#0c2405"
+            size = 12 if kind == "style" else 11
+            shown = self._clip_text(label, size, rect.w - 28, True)
+            self.text(shown, size, color, True,
                       (rect.x + 16, rect.y + (rect.h - 15) // 2))
 
         if self.list_rows > self.list_visible_rows:
@@ -2460,16 +2755,16 @@ class App:
             track_h = self.list_visible_rows * card_h + (
                 self.list_visible_rows - 1) * gap
             track = pygame.Rect(box.right - 14, top, 4, track_h)
-            pygame.draw.rect(sc, "#173340", track, border_radius=2)
+            pygame.draw.rect(sc, "#8eb81c", track, border_radius=2)
             thumb_h = max(28, int(track_h * self.list_visible_rows
                                   / float(self.list_rows)))
             span = self.list_rows - self.list_visible_rows
             thumb_y = top + int((track_h - thumb_h) * self.list_scroll
                                 / float(max(1, span)))
-            pygame.draw.rect(sc, "#3fb6ff",
+            pygame.draw.rect(sc, "#173c0a",
                              pygame.Rect(track.x, thumb_y, track.w, thumb_h),
                              border_radius=2)
-            self.text("SCROLL", 7, "#4f7385", True,
+            self.text("SCROLL", 7, "#2c5411", True,
                       (box.right - 20, box.bottom - 12), right=True)
 
     def _draw_plugin_manager(self, sc):
@@ -2496,7 +2791,7 @@ class App:
             self.text(self.plugin_search, 13, "#dff9ff", False,
                       (search.x + 12, search.y + 10))
         else:
-            self.text("Search installed Audio Unit instruments", 12,
+            self.text("Search installed Audio Unit and VST3 instruments", 12,
                       "#5f8293", False, (search.x + 12, search.y + 11))
         if self.plugin_search_focus and int(time.time() * 2) % 2 == 0:
             text_width = self.text(self.plugin_search, 13, "#dff9ff").get_width()
@@ -2509,7 +2804,7 @@ class App:
 
         if not self.plugin_hits:
             message = ("No matching plugins" if self.plugin_search
-                       else "No Audio Unit instruments found")
+                       else "No Audio Unit or VST3 instruments found")
             self.text(message, 14, "#6f8b9b", True, (76, 180))
 
         for rect, edit, action, entry in self.plugin_hits:
@@ -2524,20 +2819,26 @@ class App:
                 pygame.draw.rect(sc, "#3fb6ff",
                                  (rect.x + 8, rect.y + 10, 3, rect.h - 20),
                                  border_radius=1)
-            label = entry["label"]
-            if len(label) > 44:
-                label = label[:41] + "..."
+            label = self._clip_text(entry["label"], 13, 345, True)
             self.text(label, 13, "#dff9ff" if added else "#b9e6ff",
                       True, (rect.x + 20, rect.y + 18))
             self.text("ADDED" if added else "AVAILABLE", 8,
                       "#3fb6ff" if added else "#5f8293", True,
                       (rect.x + 380, rect.y + 22))
+            edit_hover = edit.collidepoint(mouse)
             if added:
-                edit_hover = edit.collidepoint(mouse)
                 pygame.draw.rect(sc, "#10465f" if not edit_hover else "#17617f",
                                  edit, border_radius=4)
                 pygame.draw.rect(sc, "#3fb6ff", edit, 1, border_radius=4)
-                self.text("EDIT", 9, "#ffffff", True, center=edit.center)
+                self.text("OPEN UI" if str(entry["key"]).startswith("vst3:")
+                          else "EDIT", 9, "#ffffff", True, center=edit.center)
+            else:
+                pygame.draw.rect(sc, "#0c2d3b" if not edit_hover else "#15495e",
+                                 edit, border_radius=4)
+                pygame.draw.rect(sc, "#2f657b" if not edit_hover else "#3fb6ff",
+                                 edit, 1, border_radius=4)
+                self.text("PREVIEW", 9, "#b9e6ff" if not edit_hover else "#ffffff",
+                          True, center=edit.center)
             action_hover = action.collidepoint(mouse)
             action_fill = ("#4a2d28" if added else "#10465f")
             if action_hover:
@@ -2561,6 +2862,10 @@ class App:
                              border_radius=2)
         self.text("Only added plugins appear in Voices.  Remove detaches a plugin from this app.",
                   10, "#5f8293", False, (64, box.bottom - 22))
+        if self.notice_msg and time.time() < self.notice_until:
+            self.text(self._clip_text(self.notice_msg, 10, 320, True),
+                      10, "#ffb02e", True, (box.right - 20, box.bottom - 22),
+                      right=True)
 
     def _draw_plugin_editor(self, sc):
         self._refresh_plugin_editor_values()
@@ -2568,11 +2873,25 @@ class App:
         pygame.draw.rect(sc, "#06141b", box, border_radius=10)
         pygame.draw.rect(sc, "#3fb6ff", box, 1, border_radius=10)
         title = self.plugin_editor_label or "PLUGIN"
-        self.text("PLUGIN EDITOR", 14, "#dff9ff", True, (box.x + 24, box.y + 16))
-        self.text(title, 12, "#3fb6ff", True, (box.x + 24, box.y + 40))
-        self.text("THE PLUGIN'S OWN AUDIO UNIT PARAMETERS", 9, "#4f7385", True,
-                  (box.right - 130, box.y + 30), right=True)
+        heading = "PLUGIN PREVIEW" if self.plugin_editor_preview else "PLUGIN EDITOR"
+        self.text(heading, 14, "#dff9ff", True, (box.x + 24, box.y + 16))
+        self.text(self._clip_text(title, 12, 540, True), 12, "#3fb6ff", True,
+                  (box.x + 24, box.y + 40))
         mouse = pygame.mouse.get_pos()
+        if self.plugin_editor_preview:
+            add_r = self._plugin_editor_add_rect()
+            add_hover = add_r.collidepoint(mouse)
+            pygame.draw.rect(sc, "#17617f" if add_hover else "#10465f",
+                             add_r, border_radius=4)
+            pygame.draw.rect(sc, "#3fb6ff", add_r, 1, border_radius=4)
+            self.text("ADD PLUGIN", 9, "#ffffff", True, center=add_r.center)
+        test_r = self._plugin_editor_test_rect()
+        test_hover = test_r.collidepoint(mouse)
+        pygame.draw.rect(sc, "#123442" if test_hover else "#0a202b",
+                         test_r, border_radius=4)
+        pygame.draw.rect(sc, "#3fb6ff" if test_hover else "#2f657b",
+                         test_r, 1, border_radius=4)
+        self.text("TEST SOUND", 9, "#dff9ff", True, center=test_r.center)
         close = self._plugin_editor_close_rect()
         close_hover = close.collidepoint(mouse)
         pygame.draw.rect(sc, "#123442" if close_hover else "#0a202b",
@@ -2632,36 +2951,91 @@ class App:
         sc.blit(self.bg, (0, 0))
         sc.blit(self.panel, (16, 16))
         content_right = KEY_X + self.key_w
-        self.text("ARRANGER KEYBOARD", 15, "#d7dfeb", True, (40, 28))
+        self.text("ARRANGER KEYBOARD", 15, "#d7dfeb", True, (40, 26))
+        keys_x = 980 if self.sidebar_open else 1098
         self.text("%d KEYS  \u00b7  %s \u2013 %s" % (
                       KEY_HIGH - KEY_LOW, note_label(KEY_LOW),
                       note_label(KEY_HIGH - 1)),
-                  10, "#6d788b", True, (content_right, 33), right=True)
+                  10, "#6d788b", True, (keys_x, 30), right=True)
 
-        sc.blit(self.lcd_img, (40, 62))
-        self.text("STYLE", 9, "#5f8fa5", True, (58, 74))
-        self.text(self.view.get("style", ""), 17, COL_LCD_TX, True, (58, 88))
-        self.text("VOICES", 9, "#5f8fa5", True, (662, 74), right=True)
-        self.text(self.view.get("voice", ""), 17, COL_LCD_TX, True,
-                  (662, 88), right=True)
+        sc.blit(self.lcd_img, (40, 58))
+        mouse = pygame.mouse.get_pos()
+
+        # Row 1: STYLE & VOICE selector cards
+        style_card = self.name_hits["style"]
+        voice_card = self.name_hits["voice"]
+        for card in (style_card, voice_card):
+            hot = card.collidepoint(mouse) and self.list_overlay is None
+            pygame.draw.rect(sc, "#9ec921" if hot else "#a8d922", card, border_radius=5)
+            pygame.draw.rect(sc, "#2c5411" if hot else "#5f8a18", card, 1, border_radius=5)
+        self.text("STYLE", 8, "#2c5411", True, (style_card.x + 10, style_card.y + 6))
+        self.text(self._clip_text(self.view.get("style", ""), 15, style_card.w - 28, True),
+                  15, COL_LCD_TX, True, (style_card.x + 10, style_card.y + 21))
+        self.text("v", 9, "#2c5411", True, (style_card.right - 14, style_card.y + 26))
+
+        self.text("VOICE", 8, "#2c5411", True, (voice_card.x + 10, voice_card.y + 6))
+        self.text(self._clip_text(self.view.get("voice", ""), 15, voice_card.w - 28, True),
+                  15, COL_LCD_TX, True, (voice_card.x + 10, voice_card.y + 21))
+        self.text("v", 9, "#2c5411", True, (voice_card.right - 14, voice_card.y + 26))
         self._draw_lcd_toggles(sc)
-        self.text(self.view.get("chord", "\u2013"), 52, "#ffffff", True,
-                  (58, 112))
-        self.text(self.view.get("hint", ""), 10, COL_ACCENT, True, (58, 198))
+
+        # Row 2 Left: CHORD HERO CARD
+        chord_card = pygame.Rect(52, 118, 260, 72)
+        pygame.draw.rect(sc, "#a8d922", chord_card, border_radius=5)
+        pygame.draw.rect(sc, "#5f8a18", chord_card, 1, border_radius=5)
+        self.text("CHORD", 8, "#2c5411", True, (chord_card.x + 10, chord_card.y + 7))
+        acmp_on = self.state["acmp"]
+        acmp_pill = pygame.Rect(chord_card.x + 56, chord_card.y + 5, 68, 15)
+        pygame.draw.rect(sc, "#173c0a" if acmp_on else "#9cc921", acmp_pill, border_radius=7)
+        pygame.draw.rect(sc, "#0c2405" if acmp_on else "#4e7614", acmp_pill, 1, border_radius=7)
+        pygame.draw.circle(sc, "#b8f238" if acmp_on else "#4e7614",
+                           (acmp_pill.x + 8, acmp_pill.centery), 3)
+        self.text(self.view.get("status", ""), 7,
+                  "#ccf032" if acmp_on else "#2c5411", True,
+                  (acmp_pill.x + 15, acmp_pill.y + 3))
+        self.text(self.view.get("chord", "\u2013"), 40, "#0c2405", True,
+                  (chord_card.x + 10, chord_card.y + 18))
+        hint = self.view.get("hint", "")
+        if hint:
+            self.text(self._clip_text(hint, 9, chord_card.w - 20, True),
+                      9, "#1f460b", True, (chord_card.x + 10, chord_card.bottom - 15))
+
+        # Row 2 Right + Row 3: Global Params & 4-Part Mixer Strip
         self._draw_lcd_params(sc)
-        self.text(self.view.get("status", ""), 9, "#5f8fa5", True, (58, 244))
+
+        # Row 4: Bottom Status, Beat LEDs & Section Badge
+        pygame.draw.line(sc, "#5f8a18", (52, 256), (668, 256), 1)
         self._draw_mode_choices(sc)
-        self.text(self.view.get("section", "MAIN A"), 11, COL_LCD_TX, True,
-                  (662, 244), right=True)
+
         for i in range(4):
-            x = 448 + i * 20
-            on = self.state["running"] and self.state["beat"] == i
-            pygame.draw.circle(sc, "#7fd8ff" if on else "#18394d", (x, 262), 4)
-        self.text("EFFECTS & MIXING", 10, "#7f8a9d", True, (700, 48))
+            bx = 352 + i * 22
+            by = 276
+            active_beat = self.state["running"] and self.state["beat"] == i
+            if active_beat:
+                halo = "#4e7614" if i == 0 else "#5f8a18"
+                core = "#d95f00" if i == 0 else "#0c2405"
+                pygame.draw.circle(sc, halo, (bx, by), 7)
+                pygame.draw.circle(sc, core, (bx, by), 4)
+            else:
+                pygame.draw.circle(sc, "#74a31a", (bx, by), 4)
+
+        sec_rect = pygame.Rect(566, 266, 102, 20)
+        sec_active = self.state["running"]
+        pygame.draw.rect(sc, "#173c0a" if sec_active else "#a3d420", sec_rect, border_radius=5)
+        pygame.draw.rect(sc, "#0c2405" if sec_active else "#4e7614", sec_rect, 1, border_radius=5)
+        self.text(self.view.get("section", "MAIN A"), 10,
+                  "#ccf032" if sec_active else COL_LCD_TX, True,
+                  sec_rect.center, center=True)
+
+        # Right-hand Arranger Control Panel
+        self.text("EFFECTS & MIXING", 10, "#7f8a9d", True, (700, 26))
         for knob in self.knobs:
             knob.draw(sc)
-        self.text("ACCOMPANIMENT", 10, "#7f8a9d", True, (700, 130))
-        self.text("SECTIONS", 10, "#7f8a9d", True, (700, 204))
+        self.text("ACCOMPANIMENT", 10, "#7f8a9d", True, (700, 128))
+        self.text("SECTIONS", 10, "#7f8a9d", True, (700, 200))
+        if self.notice_msg and time.time() < self.notice_until:
+            self.text(self._clip_text(self.notice_msg, 9, 170, True),
+                      9, "#ffb02e", True, (700, 282))
         self._draw_song_sidebar(sc)
         self._draw_sidebar_toggle(sc)
         for b in self.buttons:
@@ -2693,21 +3067,19 @@ class App:
         self.text("Computer keys: Z\u2013M chord zone \u00b7 Q\u2013P melody \u00b7 Space start/stop.  "
                   "Switch MAIN A/B while playing to trigger a fill.",
                   12, "#98a2b3", False, (42, 632))
-        self.text("Knobs: drag vertically or scroll.  Tempo, volume and transpose: "
-                  "drag the label up or down.",
-                  11, "#98a2b3", False, (42, 656))
-        self.text("Sustain knob: 0% cuts the note when you release a key, 100% rings "
-                  "it out for eight seconds.",
-                  11, "#98a2b3", False, (42, 672))
+        self.text("Knobs & LCD values: drag vertically or scroll; click an LCD value to type.  "
+                  "Sustain 0% cuts released notes, 100% rings out.",
+                  11, "#98a2b3", False, (42, 658))
 
         pygame.draw.line(sc, "#2f3540", (40, 688), (content_right, 688))
         self.text("ARRANGER KEYBOARD  \u00b7  PYTHON EDITION", 9, "#525b6b",
                   True, (42, 700))
         self.text("SPLIT AT %s" % note_label(SPLIT), 9, "#525b6b", True,
                   (content_right - 2, 700), right=True)
+        midi_cx = (KEY_X + content_right) // 2
         midi_surf = self.text(self.midi.status, 9, "#525b6b", True,
-                              (510, 700), center=True)
-        led = (510 - midi_surf.get_width() // 2 - 12, 705)
+                              (midi_cx, 700), center=True)
+        led = (midi_cx - midi_surf.get_width() // 2 - 12, 705)
         if self.midi.device is not None:
             pygame.draw.circle(sc, "#1d5c3e", led, 5)
             pygame.draw.circle(sc, "#45e07d", led, 3)
@@ -2720,198 +3092,9 @@ class App:
         if self.plugin_editor_open:
             self._draw_plugin_editor(sc)
         if self.style_editor_open:
-            self._draw_style_editor(sc)
+            self.style_editor.draw(sc)
         if self.dialog is not None:
             self._draw_dialog(sc)
-
-    def _draw_style_editor(self, sc):
-        self.scrim.blit(self.bg, (0,0))
-        sc.blit(self.scrim, (0,0))
-        w, h = APP_W, APP_H
-        x, y = 0, 0
-        rect = pygame.Rect(x, y, w, h)
-        pygame.draw.rect(sc, "#1C1C1E", rect)
-        pygame.draw.rect(sc, "#38383A", rect, 2, border_radius=16)
-        self.text("STYLE EDITOR", 20, "#FFFFFF", True, (x+24, y+24))
-        self.text("Name:", 14, "#98989D", True, (x+40, y+72))
-        name_rect = pygame.Rect(x+120, y+60, 320, 28)
-        pygame.draw.rect(sc, "#2C2C2E", name_rect, border_radius=8)
-        pygame.draw.rect(sc, "#48484A", name_rect, 1, border_radius=8)
-        self.text(self.style_editor_data["name"], 16, "#FFFFFF", True, (name_rect.x+8, name_rect.centery))
-        self._style_editor_name_rect = name_rect
-        # section buttons
-        sections = ["intro","main_a","main_b","fill","ending"]
-        sec_btns = []
-        for i, sec in enumerate(sections):
-            btn = pygame.Rect(x+40 + i*110, y+180, 100, 32)
-            active = sec == self.style_editor_section
-            color = "#0A84FF" if active else "#2C2C2E"
-            pygame.draw.rect(sc, color, btn, border_radius=8)
-            pygame.draw.rect(sc, "#48484A" if not active else "#0A84FF", btn, 1, border_radius=8)
-            txt_color = "#FFFFFF" if active else "#E5E5EA"
-            self.text(sec.upper(), 12, txt_color, True, (btn.centerx, btn.centery))
-            sec_btns.append((btn, sec))
-        self._style_editor_section_rects = sec_btns
-        # instrument tabs
-        instr_tabs = ["drums","bass"]
-        instr_btns = []
-        for i, tab in enumerate(instr_tabs):
-            btn = pygame.Rect(x+40 + i*110, y+140, 100, 32)
-            active = tab == self.style_editor_instrument_tab
-            color = "#0A84FF" if active else "#2C2C2E"
-            pygame.draw.rect(sc, color, btn, border_radius=8)
-            pygame.draw.rect(sc, "#48484A" if not active else "#0A84FF", btn, 1, border_radius=8)
-            txt_color = "#FFFFFF" if active else "#E5E5EA"
-            self.text(tab.upper(), 12, txt_color, True, (btn.centerx, btn.centery))
-            instr_btns.append((btn, tab))
-        self._style_editor_instrument_tab_rects = instr_btns
-        # DAW-style multi-track grid
-        grid_y_offset = 80
-        grid_x = x+160
-        grid_y = y+220 + grid_y_offset
-        step_w = 36
-        step_h = 28
-        steps = self.style_editor_data["len"]
-        sec_data = self.style_editor_data["sections"][self.style_editor_section]
-        if self.style_editor_instrument_tab == "drums":
-            # define tracks in DAW order
-            tracks = [
-                ("KICK","drums","kick"),
-                ("SNARE","drums","snare"),
-                ("HAT","drums","hat"),
-                ("OPEN","drums","open"),
-                ("CRASH","drums","crash"),
-            ]
-            # draw track labels
-            for ti, (label, _, _) in enumerate(tracks):
-                ty = grid_y + ti * (step_h + 4)
-                self.text(label, 12, "#E5E5EA", True, (x+40, ty + step_h//2))
-            # draw grid for each track
-            for ti, (label, group, instr) in enumerate(tracks):
-                ty = grid_y + ti * (step_h + 4)
-                # get pattern
-                if group == "drums":
-                    pat = sec_data.get("drums", {}).get(instr, "")
-                elif instr == "bass":
-                    bass_list = sec_data.get("bass", [])
-                    pat_chars = ["." for _ in range(steps)]
-                    for pos, note, length in bass_list:
-                        for s in range(int(length)):
-                            idx = (pos + s) % steps
-                            pat_chars[idx] = "x"
-                    pat = "".join(pat_chars)
-                else:
-                    pat = sec_data.get(instr, "")
-                if len(pat) < steps:
-                    pat = pat.ljust(steps, ".")
-                for i in range(steps):
-                    r = pygame.Rect(grid_x + i*step_w, ty, step_w-4, step_h-4)
-                    active = i < len(pat) and pat[i] == "x"
-                    is_selected = instr == self.style_editor_instrument
-                    fill = "#0A84FF" if active else "#2C2C2E"
-                    pygame.draw.rect(sc, fill, r, border_radius=4)
-                    pygame.draw.rect(sc, "#48484A", r, 1, border_radius=4)
-                    if is_selected:
-                        pygame.draw.rect(sc, "#0A84FF", r, 2, border_radius=4)
-                    if ti == 0:
-                        self.text(str(i+1), 9, "#98989D", True, (r.centerx, r.centery))
-            num_tracks = len(tracks)
-            grid_h = num_tracks * (step_h + 4) - 4
-            self._style_editor_grid_rect = pygame.Rect(grid_x, grid_y, step_w*steps, grid_h)
-            self._style_editor_grid_origin = (grid_x, grid_y, step_w, step_h)
-            # visual playback indicator
-            if self.style_editor_open:
-                ticks = pygame.time.get_ticks()
-                play_step = (ticks // 400) % steps
-                line_x = grid_x + play_step * step_w + step_w // 2
-                for ti in range(len(tracks)):
-                    ty = grid_y + ti * (step_h + 4)
-                    pygame.draw.line(sc, "#0A84FF", (line_x, ty-4), (line_x, ty+step_h+4), 2)
-        elif self.style_editor_instrument_tab == "bass":
-            # piano roll for bass
-            note_count = 16
-            note_h = 24
-            step_w = 36
-            grid_w = step_w * steps
-            grid_h = note_h * note_count
-            # note names starting C2 = MIDI 36
-            note_names = ["C2","C#2","D2","D#2","E2","F2","F#2","G2","G#2","A2","A#2","B2","C3","C#3","D3","D#3"]
-            # draw note labels
-            for n in range(note_count):
-                ny = grid_y + n * note_h
-                name = note_names[n] if n < len(note_names) else str(n)
-                self.text(name, 10, "#98989D", True, (x+40, ny + note_h//2))
-            # draw grid background
-            for i in range(steps):
-                for n in range(note_count):
-                    r = pygame.Rect(grid_x + i*step_w, grid_y + n*note_h, step_w-4, note_h-4)
-                    pygame.draw.rect(sc, "#2C2C2E", r, border_radius=4)
-                    pygame.draw.rect(sc, "#48484A", r, 1, border_radius=4)
-            # draw bass notes as bars with length and fade
-            bass_list = sec_data.get("bass", [])
-            for pos, note, length, fade_in, fade_out in bass_list:
-                if length <= 0:
-                    continue
-                note_idx = note - 36
-                if not (0 <= note_idx < note_count):
-                    continue
-                if not (0 <= pos < steps):
-                    continue
-                bar_w = step_w * min(length, steps - pos) - 4
-                if bar_w <= 0:
-                    continue
-                bar_x = grid_x + pos * step_w + 2
-                bar_y = grid_y + note_idx * note_h + 2
-                bar_h = note_h - 4
-                # main bar
-                bar_rect = pygame.Rect(bar_x, bar_y, bar_w, bar_h)
-                pygame.draw.rect(sc, "#0A84FF", bar_rect, border_radius=4)
-                # fade in/out visual shading
-                if fade_in > 0:
-                    fade_w = min(bar_w, int(step_w * fade_in))
-                    fade_rect = pygame.Rect(bar_x, bar_y, fade_w, bar_h)
-                    s = pygame.Surface((fade_w, bar_h), pygame.SRCALPHA)
-                    s.fill((10, 132, 255, 120))
-                    sc.blit(s, (bar_x, bar_y))
-                if fade_out > 0:
-                    fade_w = min(bar_w, int(step_w * fade_out))
-                    fade_rect = pygame.Rect(bar_x + bar_w - fade_w, bar_y, fade_w, bar_h)
-                    s = pygame.Surface((fade_w, bar_h), pygame.SRCALPHA)
-                    s.fill((10, 132, 255, 120))
-                    sc.blit(s, (bar_x + bar_w - fade_w, bar_y))
-                # border
-                pygame.draw.rect(sc, "#7AAAFF", bar_rect, 1, border_radius=4)
-                # fade handles
-                handle_w, handle_h = 8, 10
-                in_hx = bar_x + 2
-                out_hx = bar_x + bar_w - 2
-                pygame.draw.rect(sc, "#FFFFFF", pygame.Rect(in_hx - handle_w//2, bar_y + bar_h//2 - handle_h//2, handle_w, handle_h), border_radius=2)
-                pygame.draw.rect(sc, "#FFFFFF", pygame.Rect(out_hx - handle_w//2, bar_y + bar_h//2 - handle_h//2, handle_w, handle_h), border_radius=2)
-            self._style_editor_grid_rect = pygame.Rect(grid_x, grid_y, grid_w, grid_h)
-            self._style_editor_grid_origin = (grid_x, grid_y, step_w, note_h)
-            # playback line
-            if self.style_editor_open:
-                ticks = pygame.time.get_ticks()
-                play_step = (ticks // 400) % steps
-                line_x = grid_x + play_step * step_w + step_w // 2
-                pygame.draw.line(sc, "#0A84FF", (line_x, grid_y-4), (line_x, grid_y+grid_h+4), 2)
-        self.text("Click steps to toggle. SAVE stores to user styles library.", 12, "#98989D", False, (x+40, y+260))
-        test_rect = pygame.Rect(x+320, y+h-64, 110, 36)
-        save_rect = pygame.Rect(x+560, y+h-64, 110, 36)
-        cancel_rect = pygame.Rect(x+680, y+h-64, 110, 36)
-        delete_rect = pygame.Rect(x+440, y+h-64, 110, 36)
-        pygame.draw.rect(sc, "#2C2C2E", test_rect, border_radius=10)
-        pygame.draw.rect(sc, "#0A84FF", save_rect, border_radius=10)
-        pygame.draw.rect(sc, "#2C2C2E", cancel_rect, border_radius=10)
-        pygame.draw.rect(sc, "#3A3A3C", delete_rect, border_radius=10)
-        self.text("TEST", 14, "#E5E5EA", True, (test_rect.centerx, test_rect.centery))
-        self.text("SAVE", 14, "#FFFFFF", True, (save_rect.centerx, save_rect.centery))
-        self.text("CANCEL", 14, "#E5E5EA", True, (cancel_rect.centerx, cancel_rect.centery))
-        self.text("DELETE", 14, "#FF3B30", True, (delete_rect.centerx, delete_rect.centery))
-        self._style_editor_test_rect = test_rect
-        self._style_editor_save_rect = save_rect
-        self._style_editor_cancel_rect = cancel_rect
-        self._style_editor_delete_rect = delete_rect
 
     def draw_keys(self, sc):
         x, y = KEY_X, KEY_Y
@@ -2924,13 +3107,65 @@ class App:
             surf = self.key_surfs[m][1 if m in self.pressed else 0]
             sc.blit(surf, (left, y))
 
+    @staticmethod
+    def _activate_self():
+        try:
+            import AppKit
+            AppKit.NSRunningApplication.currentApplication().activateWithOptions_(
+                AppKit.NSApplicationActivateIgnoringOtherApps
+            )
+        except Exception:
+            pass
+
+    def _poll_plugins(self):
+        poll_fn = getattr(self.synth, "poll_vst_events", None)
+        if poll_fn is not None:
+            try:
+                closed_keys, errors = poll_fn()
+            except Exception as exc:
+                print("Plugin poll failed (%s)." % exc)
+                return
+            if closed_keys:
+                self.active_button = None
+                self.active_knob = None
+                self.param_drag = None
+                if self.mouse_note is not None:
+                    self._key_release(self.mouse_note)
+                    self.mouse_note = None
+                for b in self.buttons:
+                    b.pressed = False
+                self._activate_self()
+            for key, err in errors.items():
+                if self.pending_preview_key == key:
+                    self.pending_preview_key = None
+                self._notify(err, 4.5)
+        if self.pending_preview_key is not None:
+            key = self.pending_preview_key
+            if self.synth.instrument_ready(key):
+                self.pending_preview_key = None
+                preview_fn = getattr(self.synth, "preview_note", None)
+                if preview_fn is not None:
+                    preview_fn(key)
+
     # ------------------------------------------------------------------
     def loop(self):
         while self.running:
             now = pygame.time.get_ticks() / 1000.0
             for e in pygame.event.get():
                 self._event(e)
+            if (self.text_input_active
+                    and hasattr(pygame.key, "set_text_input_rect")):
+                input_rect = None
+                if self.dialog is not None:
+                    input_rect = self._dialog_rects().get("input")
+                elif self.plugin_manager_open and self.plugin_search_focus:
+                    input_rect = self._plugin_search_rect()
+                elif self.edit_param is not None:
+                    input_rect = self.param_hitboxes.get(self.edit_param)
+                if input_rect is not None:
+                    pygame.key.set_text_input_rect(input_rect)
             self.midi.poll()
+            self._poll_plugins()
             pos = pygame.mouse.get_pos()
             for b in self.buttons:
                 b.hover = b.rect.collidepoint(pos)
@@ -2966,9 +3201,23 @@ def main():
     plugin_smoke = "--plugin-smoke" in sys.argv
     plugin_editor = "--plugin-editor" in sys.argv
     plugin_manager = "--plugin-manager" in sys.argv
-    if shot or plugin_list or plugin_smoke or plugin_editor or plugin_manager:
+    import_sty = next((arg.split("=", 1)[1] for arg in sys.argv[1:]
+                       if arg.startswith("--import-sty=")), None)
+    if (shot or plugin_list or plugin_smoke or plugin_editor
+            or plugin_manager or import_sty):
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     app = App()
+    if import_sty:
+        app._import_style_file(import_sty)
+        if shot:
+            app.draw()
+            pygame.display.flip()
+            pygame.image.save(app.screen, shot)
+            print("saved", shot)
+        else:
+            print("IMPORTED %s" % app.engine.style["name"])
+        app.close()
+        return
     if plugin_manager:
         added_here = False
         entries = [entry for entry in app.synth.plugin_entries()

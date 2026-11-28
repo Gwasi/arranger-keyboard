@@ -5,6 +5,8 @@ from pathlib import Path
 
 import AVFoundation as av
 
+from vsthost import is_vst_key, scan_vst3, vst_path, vst_plugin_name
+
 PLUGIN_FILE = (Path.home() / "Library" / "Application Support"
                / "Arranger Keyboard" / "plugins.json")
 
@@ -63,6 +65,12 @@ class PluginCatalog:
                 labels[key] = label
         except Exception as exc:
             print("Audio Unit discovery unavailable (%s)." % exc)
+        try:
+            for key, label in scan_vst3():
+                descriptions[key] = ("vst3", vst_path(key), vst_plugin_name(key))
+                labels[key] = label
+        except Exception as exc:
+            print("VST3 discovery unavailable (%s)." % exc)
         with self._lock:
             self._descriptions = descriptions
             self._labels = labels
@@ -109,4 +117,8 @@ class PluginCatalog:
         with self._lock:
             if key not in self._added:
                 return None
+            return self._descriptions.get(key)
+
+    def preview_description(self, key):
+        with self._lock:
             return self._descriptions.get(key)

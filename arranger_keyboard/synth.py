@@ -3,6 +3,7 @@
 import os
 import threading
 import time
+import wave
 from collections import OrderedDict
 from functools import lru_cache
 
@@ -12,7 +13,7 @@ import numpy as np
 import pygame
 from scipy.signal import butter, lfilter
 
-from core import SR
+from core import SR, sample_path
 
 CACHE_MAX = 160
 LIVE_SECONDS = 4.0
@@ -85,6 +86,7 @@ class Synth:
         self.reverb = 0.0
         self.chorus = 0.0
         self.sustain = 0.0
+        self.drum_set = "standard"
 
     # ------------------------------------------------------------------
     def _store(self, key, sound):
@@ -220,6 +222,18 @@ class Synth:
             sig = noise * np.exp(-t / 0.085) * 0.8 + body
             return _finish(sig * 0.9, 0.25, 0.03)
 
+        if name == "rim":
+            sig = self._load_sample("rim.wav")
+            if sig is not None:
+                return sig * 0.8
+            n = int(0.12 * SR)
+            t = np.arange(n) / SR
+            knock = np.sin(2 * np.pi * 430 * t) * np.exp(-t / 0.012) * 0.7
+            click = np.sin(2 * np.pi * 1750 * t) * np.exp(-t / 0.005) * 0.5
+            noise = _filt(self.rng.uniform(-1, 1, n), "high", 2200)
+            sig = knock + click + noise * np.exp(-t / 0.015) * 0.25
+            return _finish(sig * 0.85, 0.10, 0.02)
+
         if name in ("hat", "openhat"):
             n = int((0.50 if open_ else 0.12) * SR)
             t = np.arange(n) / SR
@@ -254,6 +268,31 @@ class Synth:
         sig = np.sin(phase) * np.exp(-t / 0.16)
         return _finish(sig * 0.8, 0.4, 0.05)
 
+    @staticmethod
+    def _load_sample(filename):
+        path = sample_path(filename)
+        if path is None:
+            return None
+        try:
+            with wave.open(str(path), "rb") as w:
+                ch = w.getnchannels()
+                sw = w.getsampwidth()
+                sr = w.getframerate()
+                raw = w.readframes(w.getnframes())
+            if sw != 2:
+                return None
+            arr = np.frombuffer(raw, dtype=np.int16).astype(np.float64) / 32768.0
+            if ch > 1:
+                arr = arr.reshape(-1, ch).mean(axis=1)
+            if sr != SR and len(arr) > 1:
+                n_out = max(1, int(round(len(arr) * SR / float(sr))))
+                x_old = np.linspace(0.0, 1.0, len(arr))
+                x_new = np.linspace(0.0, 1.0, n_out)
+                arr = np.interp(x_new, x_old, arr)
+            return arr
+        except Exception:
+            return None
+
     # ------------------------------------------------------------------
     def _alloc(self, live=False):
         free = []
@@ -287,8 +326,32 @@ class Synth:
     def remove_instrument(self, key):
         return False
 
-    def ensure_instrument(self, voice):
+    def ensure_instrument(self, voice, preview=False):
         return False
+
+    def show_plugin_window(self, voice, preview=False):
+        return False
+
+    def plugin_error(self, voice):
+        return None
+
+    def plugin_parameters(self, voice, preview=False):
+        return []
+
+    def set_plugin_parameter(self, voice, parameter_id, value):
+        return False
+
+    def plugin_parameter_value(self, voice, parameter_id):
+        return None
+
+    def preview_note(self, voice, midi=60, dur=0.45, vel=0.7):
+        return False
+
+    def cleanup_previews(self):
+        pass
+
+    def poll_vst_events(self):
+        return [], {}
 
     def play(self, voice, midi, dur, vel=0.4, live=False):
         idx = self._alloc(live)
@@ -352,6 +415,10 @@ class Synth:
             pygame.mixer.Channel(idx).fadeout(90)
             self.timed.pop(idx, None)
             self.vols[idx] = 0.0
+
+    def set_drum_set(self, key):
+        """Remember the selected drum set (the fallback synth is generic)."""
+        self.drum_set = key
 
     def play_drum(self, name, vel=1.0, open_=False):
         idx = self._alloc(False)

@@ -9,7 +9,10 @@ import AVFoundation as av
 from Foundation import NSURL
 
 from auparams import ParameterCatalog, read_parameter, write_parameter
+from core import drumkit_path, sample_path
+from drumsets import BASE_KITS, DEFAULT_DRUM_SET, SF2_FILES, resolve_set
 from plugins import PluginCatalog
+from vsthost import VstInstrument, is_vst_key, vst_path, vst_plugin_name
 
 BANK_PATH = ("/System/Library/Components/CoreAudio.component/Contents/"
              "Resources/gs_instruments.dls")
@@ -34,6 +37,7 @@ PROGRAMS = {
 # drum name -> General MIDI percussion note
 DRUM_NOTES = {
     "kick": 36,
+    "rim": 37,
     "snare": 38,
     "hat": 42,
     "openhat": 46,
@@ -42,6 +46,11 @@ DRUM_NOTES = {
     "tom1": 45,
     "tom2": 47,
     "tom3": 50,
+}
+
+# Custom sampled drums loaded from arranger_keyboard/samples/
+SAMPLE_DRUMS = {
+    "rim": ("rim.wav", 0.75),
 }
 
 # Rough release time per voice, in seconds.
@@ -85,6 +94,8 @@ class BankSynth:
         self._plugin_units = {}
         self._plugin_pending = set()
         self._plugin_queue = {}
+        self._preview_keys = set()
+        self._reported_errors = {}
 
         self.engine = av.AVAudioEngine.alloc().init()
         self._mixer = self.engine.mainMixerNode()
@@ -109,29 +120,63 @@ class BankSynth:
         self._destination = out_node
 
         self._voices = {}
+        self._live_voices = {}
         self._samplers = {}
         for voice, program in PROGRAMS.items():
+            for bank in (self._voices, self._live_voices):
+                sampler = av.AVAudioUnitSampler.alloc().init()
+                self.engine.attachNode_(sampler)
+                self.engine.connect_to_fromBus_toBus_format_(
+                    sampler, out_node, 0,
+                    out_node.nextAvailableInputBus(), None)
+                ok, err = sampler.loadSoundBankInstrumentAtURL_program_bankMSB_bankLSB_error_(
+                    self._url, program, MELODIC_BANK, 0, None)
+                if not ok:
+                    raise RuntimeError("could not load %s: %s" % (voice, err))
+                bank[voice] = sampler
+                self._samplers[id(sampler)] = sampler
+
+        # Every available GM percussion kit is preloaded once.  A drum set
+        # can then borrow individual pieces from different kits without any
+        # loading delay while the style is playing.
+        self._drum_samplers = {}
+        self.sf2_kits = {}
+        for kit_key, _label, program, _desc in BASE_KITS:
             sampler = av.AVAudioUnitSampler.alloc().init()
             self.engine.attachNode_(sampler)
             self.engine.connect_to_fromBus_toBus_format_(
                 sampler, out_node, 0,
                 out_node.nextAvailableInputBus(), None)
+            filename = SF2_FILES.get(kit_key)
+            sf2_path = drumkit_path(filename) if filename else None
+            if sf2_path is not None:
+                url = NSURL.fileURLWithPath_(str(sf2_path))
+                program = 0
+                self.sf2_kits[kit_key] = str(sf2_path)
+            else:
+                url = self._url
             ok, err = sampler.loadSoundBankInstrumentAtURL_program_bankMSB_bankLSB_error_(
-                self._url, program, MELODIC_BANK, 0, None)
+                url, program, PERCUSSION_BANK, 0, None)
+            if not ok and sf2_path is not None:
+                # Fall back to the system bank if a bundled kit is unusable.
+                ok, err = sampler.loadSoundBankInstrumentAtURL_program_bankMSB_bankLSB_error_(
+                    self._url, program, PERCUSSION_BANK, 0, None)
+                if ok:
+                    self.sf2_kits.pop(kit_key, None)
             if not ok:
-                raise RuntimeError("could not load %s: %s" % (voice, err))
-            self._voices[voice] = sampler
-            self._samplers[id(sampler)] = sampler
+                raise RuntimeError("could not load drum kit %s: %s"
+                                   % (kit_key, err))
+            self._drum_samplers[kit_key] = sampler
+        # Backwards-compatible alias for any code that still expects one kit.
+        self._drums = self._drum_samplers.get(DEFAULT_DRUM_SET)
+        self.drum_set_key = DEFAULT_DRUM_SET
+        _label, self._drum_parts = resolve_set(DEFAULT_DRUM_SET)
 
-        self._drums = av.AVAudioUnitSampler.alloc().init()
-        self.engine.attachNode_(self._drums)
-        self.engine.connect_to_fromBus_toBus_format_(
-            self._drums, out_node, 0,
-            out_node.nextAvailableInputBus(), None)
-        ok, err = self._drums.loadSoundBankInstrumentAtURL_program_bankMSB_bankLSB_error_(
-            self._url, 0, PERCUSSION_BANK, 0, None)
-        if not ok:
-            raise RuntimeError("could not load drum kit: %s" % err)
+        self._sample_drums = {}
+        for drum_name, (filename, gain) in SAMPLE_DRUMS.items():
+            entry = self._load_sample_drum(filename, gain, out_node)
+            if entry is not None:
+                self._sample_drums[drum_name] = entry
 
         ok, err = self.engine.startAndReturnError_(None)
         if not ok:
@@ -229,6 +274,8 @@ class BankSynth:
             del self._tokens[key]
             if channel == LIVE_CH:
                 self._live_tails.pop(int(midi), None)
+            elif (id(sampler), LIVE_CH, int(midi)) in self._tokens:
+                return
             self._stop(sampler, midi, channel)
 
     def available_instruments(self):
@@ -240,19 +287,25 @@ class BankSynth:
 
     def instrument_ready(self, voice):
         with self._lock:
-            return voice in self._plugin_units
+            unit = self._plugin_units.get(voice)
+            if unit is None:
+                return False
+            if isinstance(unit, VstInstrument):
+                return unit.ready and unit.alive
+            return True
 
     def plugin_entries(self, query=""):
         return self._plugin_catalog.manager_entries(query)
 
-    def plugin_parameters(self, voice):
-        """Return the editable parameters of an added plugin.
+    def plugin_parameters(self, voice, preview=False):
+        """Return the editable parameters of an added or previewed plugin.
 
         Each entry carries the parameter identifier, label, range and the
         current value of the instrument that is playing inside the app.
         """
-        description = self._plugin_catalog.description(voice)
-        if description is None:
+        description = (self._plugin_catalog.preview_description(voice)
+                       if preview else self._plugin_catalog.description(voice))
+        if description is None or is_vst_key(voice):
             return []
         specs = self._param_catalog.parameters(voice, description)
         with self._lock:
@@ -273,10 +326,11 @@ class BankSynth:
             })
         return params
 
-    def plugin_presets(self, voice):
-        """Return the factory presets of an added plugin."""
-        description = self._plugin_catalog.description(voice)
-        if description is None:
+    def plugin_presets(self, voice, preview=False):
+        """Return the factory presets of an added or previewed plugin."""
+        description = (self._plugin_catalog.preview_description(voice)
+                       if preview else self._plugin_catalog.description(voice))
+        if description is None or is_vst_key(voice):
             return []
         return self._param_catalog.presets(voice, description)
 
@@ -297,35 +351,142 @@ class BankSynth:
         return read_parameter(unit, parameter_id)
 
     def add_instrument(self, key):
-        return self._plugin_catalog.add(key)
+        added = self._plugin_catalog.add(key)
+        if added:
+            with self._lock:
+                self._preview_keys.discard(key)
+        return added
 
-    def remove_instrument(self, key):
-        removed = self._plugin_catalog.remove(key)
+    def _detach_unit(self, key):
         with self._lock:
             for midi, (voice, _) in list(self._live.items()):
                 if voice == key:
                     self.panic_live(midi)
             self.stop_timed(key)
             self._plugin_queue.pop(key, None)
+            self._preview_keys.discard(key)
+            self._reported_errors.pop(key, None)
             unit = self._plugin_units.pop(key, None)
             self._param_catalog.release(key)
             if unit is not None:
                 self._samplers.pop(id(unit), None)
-                try:
-                    self.engine.detachNode_(unit)
-                except Exception as exc:
-                    print("Audio Unit %s could not detach (%s)." % (key, exc))
+                if isinstance(unit, VstInstrument):
+                    unit.close()
+                else:
+                    try:
+                        self.engine.detachNode_(unit)
+                    except Exception as exc:
+                        print("Audio Unit %s could not detach (%s)." %
+                              (key, exc))
+
+    def remove_instrument(self, key):
+        removed = self._plugin_catalog.remove(key)
+        self._detach_unit(key)
         return removed
 
-    def ensure_instrument(self, voice):
+    def cleanup_previews(self):
         with self._lock:
-            if voice in self._plugin_units:
+            stale = [k for k in self._preview_keys
+                     if not self._plugin_catalog.is_added(k)]
+        for key in stale:
+            self._detach_unit(key)
+
+    def poll_vst_events(self):
+        """Return (closed_keys, errors_dict) for active VST3 units."""
+        closed = []
+        errors = {}
+        with self._lock:
+            items = [(k, u) for k, u in self._plugin_units.items()
+                     if isinstance(u, VstInstrument)]
+        for key, unit in items:
+            if unit.just_closed:
+                unit.just_closed = False
+                closed.append(key)
+            if unit.error and self._reported_errors.get(key) != unit.error:
+                self._reported_errors[key] = unit.error
+                errors[key] = unit.error
+        return closed, errors
+
+    # ---- VST3 instruments (hosted in helper processes) -----------------
+    def _ensure_vst(self, voice, preview=False):
+        with self._lock:
+            unit = self._plugin_units.get(voice)
+            if unit is not None and unit.alive:
+                if preview and not self._plugin_catalog.is_added(voice):
+                    self._preview_keys.add(voice)
                 return True
-            if voice in self._plugin_pending:
-                return False
-            description = self._plugin_catalog.description(voice)
+            if unit is not None:
+                self._plugin_units.pop(voice, None)
+                self._samplers.pop(id(unit), None)
+                unit.close()
+            description = (self._plugin_catalog.preview_description(voice)
+                           if preview else self._plugin_catalog.description(voice))
             if description is None:
                 return False
+            self._reported_errors.pop(voice, None)
+            try:
+                unit = VstInstrument(
+                    vst_path(voice),
+                    self.master,
+                    plugin_name=vst_plugin_name(voice),
+                )
+            except Exception as exc:
+                print("VST3 %s could not start (%s)." % (voice, exc))
+                return False
+            if preview and not self._plugin_catalog.is_added(voice):
+                self._preview_keys.add(voice)
+            self._plugin_units[voice] = unit
+            self._samplers[id(unit)] = unit
+            return True
+
+    def plugin_error(self, voice):
+        with self._lock:
+            unit = self._plugin_units.get(voice)
+            if isinstance(unit, VstInstrument):
+                return unit.error
+        return None
+
+    def show_plugin_window(self, voice, preview=False):
+        """Open the native window of a VST3 instrument.
+
+        Returns False for anything that is not a VST3, so the caller can fall
+        back to the parameter panel.
+        """
+        if not is_vst_key(voice):
+            return False
+        desc = (self._plugin_catalog.preview_description(voice)
+                if preview else self._plugin_catalog.description(voice))
+        if desc is None:
+            return False
+        if not self._ensure_vst(voice, preview=preview):
+            return False
+        with self._lock:
+            unit = self._plugin_units.get(voice)
+        if unit is not None:
+            unit.show_editor()
+        return True
+
+    def _is_active_plugin(self, voice):
+        return self._plugin_catalog.is_added(voice) or voice in self._preview_keys
+
+    def ensure_instrument(self, voice, preview=False):
+        if is_vst_key(voice):
+            return self._ensure_vst(voice, preview=preview)
+        with self._lock:
+            if voice in self._plugin_units:
+                if preview and not self._plugin_catalog.is_added(voice):
+                    self._preview_keys.add(voice)
+                return True
+            if voice in self._plugin_pending:
+                if preview and not self._plugin_catalog.is_added(voice):
+                    self._preview_keys.add(voice)
+                return False
+            description = (self._plugin_catalog.preview_description(voice)
+                           if preview else self._plugin_catalog.description(voice))
+            if description is None:
+                return False
+            if preview and not self._plugin_catalog.is_added(voice):
+                self._preview_keys.add(voice)
             self._plugin_pending.add(voice)
 
         def completed(unit, error):
@@ -334,7 +495,7 @@ class BankSynth:
                 if error is not None or unit is None:
                     print("Audio Unit %s could not load." % voice)
                     return
-                if not self._plugin_catalog.is_added(voice):
+                if not self._is_active_plugin(voice):
                     return
                 try:
                     self.engine.attachNode_(unit)
@@ -349,7 +510,7 @@ class BankSynth:
                     print("Audio Unit %s could not connect (%s)." %
                           (voice, exc))
                     return
-                if not self._plugin_catalog.is_added(voice):
+                if not self._is_active_plugin(voice):
                     try:
                         self.engine.detachNode_(unit)
                     except Exception:
@@ -377,6 +538,19 @@ class BankSynth:
             return False
         return False
 
+    def preview_note(self, voice, midi=60, dur=0.45, vel=0.75):
+        """Play a short test note on an added or previewed plugin."""
+        if not self._is_active_plugin(voice):
+            self.ensure_instrument(voice, preview=True)
+        sampler = self._plugin_units.get(voice)
+        if sampler is None:
+            self._queue_plugin_event(voice, "timed", midi, dur, vel)
+            return False
+        if isinstance(sampler, VstInstrument) and not sampler.ready:
+            return False
+        self._play(sampler, voice, midi, dur, vel)
+        return True
+
     def _queue_plugin_event(self, voice, kind, midi, dur=0.0, vel=0.5):
         with self._lock:
             events = self._plugin_queue.setdefault(voice, [])
@@ -387,6 +561,11 @@ class BankSynth:
 
     # ------------------------------------------------------------------
     def play(self, voice, midi, dur, vel=0.4, live=False):
+        if float(vel) <= 0.0:
+            return
+        if live:
+            self.play_live(voice, midi, vel)
+            return
         sampler = self._voices.get(voice)
         if sampler is None:
             if self._plugin_catalog.description(voice) is None:
@@ -394,7 +573,7 @@ class BankSynth:
             if not self.ensure_instrument(voice):
                 self._queue_plugin_event(
                     voice,
-                    "live" if live else "timed",
+                    "timed",
                     midi,
                     dur,
                     vel,
@@ -403,9 +582,6 @@ class BankSynth:
             sampler = self._plugin_units.get(voice)
             if sampler is None:
                 return
-        if live:
-            self.play_live(voice, midi, vel)
-            return
         self._play(sampler, voice, midi, dur, vel)
 
     def stop_timed(self, voice=None):
@@ -419,16 +595,20 @@ class BankSynth:
             target_id = id(target) if target is not None else None
             for key in list(self._tokens):
                 sid, channel, midi = key
+                if channel != TIMED_CH:
+                    continue
                 if target_id is not None and sid != target_id:
                     continue
                 sampler = (target if target is not None
                            else self._samplers.get(sid))
                 self._tokens.pop(key, None)
-                if sampler is not None:
+                if sampler is not None and (id(sampler), LIVE_CH, midi) not in self._tokens:
                     self._stop(sampler, midi, channel)
 
     def play_live(self, voice, midi, vel=0.5):
-        sampler = self._voices.get(voice)
+        if float(vel) <= 0.0:
+            return
+        sampler = self._live_voices.get(voice)
         if sampler is None:
             if self._plugin_catalog.description(voice) is None:
                 return
@@ -487,12 +667,70 @@ class BankSynth:
             self._live_tails[int(midi)] = (sampler, key, token)
         self._later(tail, self._timed_stop, sampler, midi, key, token, LIVE_CH)
 
+    def _load_sample_drum(self, filename, gain, out_node, voices=4):
+        path = sample_path(filename)
+        if path is None:
+            return None
+        try:
+            url = NSURL.fileURLWithPath_(str(path))
+            audio_file, err = av.AVAudioFile.alloc().initForReading_error_(url, None)
+            if audio_file is None or err is not None:
+                return None
+            fmt = audio_file.processingFormat()
+            buf = av.AVAudioPCMBuffer.alloc().initWithPCMFormat_frameCapacity_(
+                fmt, audio_file.length())
+            ok, err = audio_file.readIntoBuffer_error_(buf, None)
+            if not ok or err is not None:
+                return None
+            players = []
+            for _ in range(voices):
+                player = av.AVAudioPlayerNode.alloc().init()
+                self.engine.attachNode_(player)
+                self.engine.connect_to_fromBus_toBus_format_(
+                    player, out_node, 0,
+                    out_node.nextAvailableInputBus(), fmt)
+                players.append(player)
+            return {"buffer": buf, "players": players, "idx": 0, "gain": gain}
+        except Exception as exc:
+            print("Sample drum %s unavailable (%s)." % (filename, exc))
+            return None
+
     def play_drum(self, name, vel=1.0, open_=False):
-        note = DRUM_NOTES.get("openhat" if open_ else name)
+        if not open_:
+            sample = self._sample_drums.get(name)
+            if sample is not None:
+                v = max(0.0, min(1.0, float(vel)))
+                if v <= 0.0:
+                    return
+                gain = (v ** 0.65) * sample["gain"]
+                with self._lock:
+                    players = sample["players"]
+                    player = players[sample["idx"]]
+                    sample["idx"] = (sample["idx"] + 1) % len(players)
+                    if not player.isPlaying():
+                        player.play()
+                    player.setVolume_(gain)
+                    player.scheduleBuffer_atTime_options_completionHandler_(
+                        sample["buffer"], None,
+                        av.AVAudioPlayerNodeBufferInterrupts, None)
+                return
+        part = "openhat" if open_ else name
+        note = DRUM_NOTES.get(part)
         if note is None:
             return
         with self._lock:
-            self._start(self._drums, note, vel, DRUM_CH)
+            kit_key = self._drum_parts.get(part, self._drum_parts.get("kick"))
+            sampler = self._drum_samplers.get(kit_key, self._drums)
+            if sampler is None:
+                return
+            self._start(sampler, note, vel, DRUM_CH)
+
+    def set_drum_set(self, key):
+        """Select a drum set (base kit key or style preset key)."""
+        _label, parts = resolve_set(key)
+        with self._lock:
+            self.drum_set_key = key
+            self._drum_parts = parts
 
     # ------------------------------------------------------------------
     def set_master(self, value):
@@ -502,6 +740,11 @@ class BankSynth:
             self._mixer.setOutputVolume_(value)
         except Exception:
             pass
+        with self._lock:
+            hosted = [u for u in self._plugin_units.values()
+                      if isinstance(u, VstInstrument)]
+        for unit in hosted:
+            unit.set_master(value)
 
     def set_reverb(self, value):
         value = max(0.0, min(100.0, float(value)))
@@ -580,12 +823,19 @@ class BankSynth:
             for midi, (_, sampler) in live:
                 self._stop(sampler, midi, LIVE_CH)
             samplers = (list(self._voices.values())
+                        + list(self._live_voices.values())
                         + list(self._plugin_units.values())
-                        + [self._drums])
+                        + list(self._drum_samplers.values()))
             for sampler in samplers:
                 for ch in (LIVE_CH, TIMED_CH, DRUM_CH):
                     try:
                         sampler.sendController_withValue_onChannel_(123, 0, ch)
+                    except Exception:
+                        pass
+            for sample in self._sample_drums.values():
+                for player in sample["players"]:
+                    try:
+                        player.stop()
                     except Exception:
                         pass
 
@@ -598,6 +848,9 @@ class BankSynth:
                 timer.cancel()
             self._timers.clear()
             self.all_notes_off()
+            for unit in list(self._plugin_units.values()):
+                if isinstance(unit, VstInstrument):
+                    unit.close()
             try:
                 self.engine.stop()
             except Exception:

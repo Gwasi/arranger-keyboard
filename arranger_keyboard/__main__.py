@@ -1,8 +1,12 @@
+import multiprocessing
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pgui import main
-
-main()
+if __name__ == "__main__":
+    # VST3 plugins run in helper processes started with "spawn"; the guard
+    # keeps those helpers from opening a second keyboard window.
+    multiprocessing.freeze_support()
+    from pgui import main
+    main()
