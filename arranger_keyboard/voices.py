@@ -26,6 +26,10 @@ BUILTIN_CATEGORIES = {
     "lead": "synth",
     "leadgtr": "guitar",
     "classgtr": "guitar",
+    "sopranosax": "wind",
+    "altosax": "wind",
+    "tenorsax": "wind",
+    "barisax": "wind",
 }
 
 

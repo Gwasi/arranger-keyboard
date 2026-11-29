@@ -361,6 +361,7 @@ class App:
         self.edit_buffer = ""
         self.edit_select_all = False
         self.list_overlay = None
+        self.list_category = None
         self.list_hits = []
         self.list_scroll = 0
         self.list_rows = 0
@@ -1397,11 +1398,14 @@ class App:
             except Exception:
                 pass
             return items
-        items = []
-        for label, voices in self.engine.voice_groups():
-            items.append((None, label))
-            items.extend((voice, name) for voice, name in voices)
-        return items
+        if self.list_category is not None:
+            items = []
+            for label, voices in self.engine.voice_groups():
+                if label == self.list_category:
+                    items.extend((voice, name) for voice, name in voices)
+            return items
+        return [(("category", key), label)
+                for key, label in self.engine.voice_category_items()]
 
     def _refresh_list_hits(self):
         self.list_hits = []
@@ -1427,6 +1431,7 @@ class App:
     def _open_list(self, kind):
         self._close_list()
         self.list_overlay = kind
+        self.list_category = None
         self.list_scroll = 0
         if str(kind).startswith("voice"):
             self.engine.refresh_voices()
@@ -1434,11 +1439,17 @@ class App:
 
     def _close_list(self):
         self.list_overlay = None
+        self.list_category = None
         self.list_hits = []
         self.list_scroll = 0
 
     def _choose_list(self, value):
         if value is None:
+            return
+        if isinstance(value, tuple) and value and value[0] == "category":
+            self.list_category = category_label(value[1])
+            self.list_scroll = 0
+            self._refresh_list_hits()
             return
         kind = self.list_overlay
         self._close_list()
@@ -2452,7 +2463,12 @@ class App:
     def _mouse_down(self, pos):
         if self.list_overlay is not None:
             if self._list_back_rect().collidepoint(pos):
-                self._close_list()
+                if self.list_category is not None:
+                    self.list_category = None
+                    self.list_scroll = 0
+                    self._refresh_list_hits()
+                else:
+                    self._close_list()
                 return
             if (self.list_overlay == "style"
                     and self.import_style_rect.collidepoint(pos)):
@@ -2697,7 +2713,12 @@ class App:
                 return
             if self.list_overlay is not None:
                 if e.key == pygame.K_ESCAPE:
-                    self._close_list()
+                    if self.list_category is not None:
+                        self.list_category = None
+                        self.list_scroll = 0
+                        self._refresh_list_hits()
+                    else:
+                        self._close_list()
                 return
             bound = action_for(self.key_bindings, pygame.key.name(e.key))
             if bound is not None:
@@ -2848,7 +2869,12 @@ class App:
         box = layout[0]
         pygame.draw.rect(sc, "#b8e424", box, border_radius=6)
         pygame.draw.rect(sc, "#173c0a", box, 2, border_radius=6)
-        title = "SELECT STYLE" if kind == "style" else "SELECT VOICE OR PLUGIN"
+        if kind == "style":
+            title = "SELECT STYLE"
+        elif self.list_category is not None:
+            title = "SELECT %s VOICE" % self.list_category
+        else:
+            title = "SELECT VOICE CATEGORY"
         self.text(title, 12, "#0c2405", True, (62, 78))
         mouse = pygame.mouse.get_pos()
         # navigation buttons cleanly placed on the right, away from title and close
@@ -2889,7 +2915,8 @@ class App:
         pygame.draw.circle(sc, back_edge, (cx, cy), 9, 1)
         pygame.draw.line(sc, back_ink, (cx - 3, cy - 3), (cx + 3, cy + 3), 2)
         pygame.draw.line(sc, back_ink, (cx - 3, cy + 3), (cx + 3, cy - 3), 2)
-        self.text("ESC", 8, "#2c5411", True, (back.x - 6, cy), right=True)
+        back_label = "BACK" if self.list_category is not None else "ESC"
+        self.text(back_label, 8, "#2c5411", True, (back.x - 6, cy), right=True)
         pygame.draw.line(sc, "#5f8a18", (60, 102), (660, 102), 1)
         if kind == "style":
             if self.engine._custom_style is not None:
@@ -2908,7 +2935,9 @@ class App:
         for rect, value, label in self.list_hits:
             active = value is not None and value == current
             hover = rect.collidepoint(mouse)
-            if value is None:
+            category_item = (isinstance(value, tuple) and value
+                             and value[0] == "category")
+            if value is None or category_item:
                 fill, border = "#a3d420", "#3b6616"
             elif active:
                 fill, border = "#173c0a", "#0c2405"
@@ -2924,6 +2953,8 @@ class App:
                                  border_radius=1)
             if value is None:
                 color, size = "#2c5411", 9
+            elif category_item:
+                color, size = "#0c2405", 11
             else:
                 color = "#ccf032" if active else "#0c2405"
                 size = 12 if kind == "style" else 11

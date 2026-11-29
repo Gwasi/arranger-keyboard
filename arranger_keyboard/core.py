@@ -157,7 +157,9 @@ for _style in STYLES:
 VOICES = [("piano", "Piano"), ("ep", "E. Piano"), ("strings", "Strings"),
           ("organ", "Organ"), ("lead", "Synth Lead"),
           ("leadgtr", "Lead Guitar"),
-          ("classgtr", "Classical Guitar")]
+          ("classgtr", "Classical Guitar"),
+          ("sopranosax", "Soprano Sax"), ("altosax", "Alto Sax"),
+          ("tenorsax", "Tenor Sax"), ("barisax", "Baritone Sax")]
 
 KEYMAP = {}
 for _i, _k in enumerate("zsxdcvgbhnjm"):

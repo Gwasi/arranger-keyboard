@@ -32,6 +32,10 @@ PROGRAMS = {
     "leadgtr": 29,   # Overdriven Guitar
     "classgtr": 24,  # Acoustic Guitar (nylon)
     "bass": 33,      # Electric Bass (finger)
+    "sopranosax": 64,  # Soprano Sax
+    "altosax": 65,     # Alto Sax
+    "tenorsax": 66,    # Tenor Sax
+    "barisax": 67,     # Baritone Sax
 }
 
 # drum name -> General MIDI percussion note
@@ -57,7 +61,8 @@ SAMPLE_DRUMS = {
 RELEASE = {"piano": 0.12, "ep": 0.10, "strings": 0.30,
            "organ": 0.06, "lead": 0.08, "guitar": 0.10,
            "palm": 0.04, "leadgtr": 0.10, "classgtr": 0.18,
-           "bass": 0.10}
+           "bass": 0.10, "sopranosax": 0.18, "altosax": 0.18,
+           "tenorsax": 0.18, "barisax": 0.20}
 
 # Seconds a released key keeps ringing at 100 percent sustain.
 MAX_SUSTAIN = 8.0

@@ -22,6 +22,7 @@ from drumsets import (BASE_KITS, BASE_KIT_LABELS, DEFAULT_DRUM_SET,
                       STYLE_DRUM_SETS, is_valid, label_for)
 from engine import NOTE_TRACKS
 from filedialog import open_audio_file
+from voices import category_label
 
 # ---- palette -------------------------------------------------------------
 BG = "#12141a"
@@ -564,6 +565,21 @@ class StyleEditor:
         self._changed()
         self._say("%s cleared. Ctrl+Z to undo." % SECTION_INFO[self.section][1])
 
+    def _voice_popup_items(self, kind, category):
+        eng = self.app.engine
+        if category is not None:
+            items = [("< ALL CATEGORIES", ("voice_back",))]
+            wanted = category_label(category) if category.isupper() is False else category
+            for label, voices in eng.voice_groups():
+                if label == wanted:
+                    items.extend((name, voice) for voice, name in voices)
+            return items
+        items = [(label, ("voice_cat", key))
+                 for key, label in eng.voice_category_items()]
+        if kind == "bass_voice":
+            items.insert(0, ("Bass", "bass"))
+        return items
+
     def _a_popup(self, kind):
         app = self.app
         eng = app.engine
@@ -585,10 +601,7 @@ class StyleEditor:
             anchor = self._drum_anchor or pygame.Rect(280, 24, 130, 28)
             layout = {"cols": 3, "rows": 14, "row_h": 24, "width": 780}
         else:
-            voices = eng.grouped_choices()
-            if kind == "bass_voice":
-                voices = [("Bass", "bass")] + [v for v in voices if v[1] != "bass"]
-            items = voices
+            items = self._voice_popup_items(kind, None)
             anchor = self._voice_anchor.get(kind, pygame.Rect(GX, 300, 200, 22))
             layout = {}
         self.popup = {"kind": kind, "items": items, "scroll": 0,
@@ -597,9 +610,21 @@ class StyleEditor:
 
     def _a_pick(self, value):
         popup = self.popup
-        self.popup = None
         if popup is None:
             return
+        if isinstance(value, tuple) and value:
+            if value[0] == "voice_cat":
+                popup["category"] = value[1]
+                popup["items"] = self._voice_popup_items(
+                    popup["kind"], value[1])
+                popup["scroll"] = 0
+                return
+            if value[0] == "voice_back":
+                popup["category"] = None
+                popup["items"] = self._voice_popup_items(popup["kind"], None)
+                popup["scroll"] = 0
+                return
+        self.popup = None
         kind = popup["kind"]
         if kind == "copy_from":
             self._snapshot()
@@ -800,7 +825,13 @@ class StyleEditor:
             return
         if e.key == pygame.K_ESCAPE:
             if self.popup:
-                self.popup = None
+                if self.popup.get("category") is not None:
+                    self.popup["category"] = None
+                    self.popup["items"] = self._voice_popup_items(
+                        self.popup["kind"], None)
+                    self.popup["scroll"] = 0
+                else:
+                    self.popup = None
             else:
                 self._a_close()
             return
@@ -1832,7 +1863,9 @@ class StyleEditor:
                 self._rr(sc, rect, CELL_HOVER, 5)
             current = value is not None and self.data.get(popup["kind"]) == value
             text = self.app._clip_text(label, 10, rect.w - 16, True)
-            if value is None:
+            nav = isinstance(value, tuple) and value and value[0] in (
+                "voice_cat", "voice_back")
+            if value is None or nav:
                 self._label(sc, text, 9, "#5f8293",
                             (rect.x + 8, rect.y + (row_h - 16) // 2), True)
             else:

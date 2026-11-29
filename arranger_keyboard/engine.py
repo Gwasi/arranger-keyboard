@@ -66,6 +66,10 @@ class Engine:
     def voice_label(self, voice):
         return self.voice_labels.get(voice, voice)
 
+    def voice_category_items(self):
+        """Return ``[(key, label), ...]`` for the category menu."""
+        return list(CATEGORIES)
+
     def voice_groups(self):
         """Return ``[(category_label, [(key, label), ...]), ...]``."""
         groups = []
