@@ -103,7 +103,10 @@ class UnicodeFonts:
         return default
 
     def render(self, text, size, color, bold=False, mono=False):
-        text = str(text)
+        # Some plugin names contain embedded NULs or other control bytes,
+        # which SDL_ttf rejects with "A null character was found in the text".
+        text = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch
+                       for ch in str(text))
         if not text:
             return pygame.Surface((0, 0), pygame.SRCALPHA)
 

@@ -46,7 +46,7 @@ Open **PLUGIN MANAGER** to browse installed macOS instruments:
 
 * Discovers **Audio Unit music devices** and **VST3 instruments**.
 * **ADD / REMOVE** plugins; added plugins appear in voice menus.
-* **PREVIEW / EDIT** opens a parameter editor for Audio Units; **OPEN UI** opens a VST3 plugin's native window in its own helper process.
+* Type in the search field to filter the catalog by name or key; **PREVIEW / EDIT** opens a parameter editor for Audio Units, and **OPEN UI** opens a VST3 plugin's native window in its own helper process.
 * Plugin preferences are stored in `~/Library/Application Support/Arranger Keyboard/plugins.json`.
 * The manager uses the catalog discovered at startup; it does not rescan while the app is running. Effects and MIDI processors are not exposed.
 

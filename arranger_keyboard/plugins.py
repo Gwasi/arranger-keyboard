@@ -55,8 +55,9 @@ class PluginCatalog:
                     int(description[2]),
                     int(description[3]),
                 )
-                name = str(component.name())
-                manufacturer = str(component.manufacturerName())
+                name = str(component.name()).replace("\0", " ").strip()
+                manufacturer = (str(component.manufacturerName())
+                                .replace("\0", " ").strip())
                 label = name if not manufacturer else "%s — %s" % (
                     name,
                     manufacturer,
