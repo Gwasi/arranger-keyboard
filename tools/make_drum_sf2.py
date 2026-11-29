@@ -19,20 +19,24 @@ OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 # FluidR3 GM percussion presets: program -> (file name, program label)
 KITS_FLUID = {
     0: ("standard.sf2", "Standard"),
+    1: ("standard1.sf2", "Standard 1"),
     8: ("room.sf2", "Room"),
+    9: ("room1.sf2", "Room 1"),
     16: ("power.sf2", "Power"),
+    17: ("power1.sf2", "Power 1"),
     24: ("electronic.sf2", "Electronic"),
     25: ("analog808.sf2", "Analog 808"),
     32: ("jazz.sf2", "Jazz"),
+    33: ("jazz1.sf2", "Jazz 1"),
     40: ("brush.sf2", "Brush"),
+    41: ("brush1.sf2", "Brush 1"),
     48: ("orchestra.sf2", "Orchestra"),
 }
 
-# GeneralUser GS fills the gaps FluidR3 lacks (SFX, Dance, extra Standards,
-# 808/909 and the CM-64 retro kit).
+# GeneralUser GS fills the gaps FluidR3 lacks (SFX, Dance, 808/909 and the
+# CM-64 retro kit).  Its Standard 2/3 kits were removed: their programmed
+# samples clipped against several style presets.
 KITS_GU = {
-    1: ("standard2.sf2", "Standard 2"),
-    2: ("standard3.sf2", "Standard 3"),
     25: ("808909.sf2", "808/909"),
     26: ("dance.sf2", "Dance"),
     56: ("sfx.sf2", "SFX"),

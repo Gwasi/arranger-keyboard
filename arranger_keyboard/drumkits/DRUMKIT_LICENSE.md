@@ -7,6 +7,10 @@ were copied; the original 140 MB bank is not redistributed.
 FluidR3 (original version) by Frank Wen
 Copyright (c) 2000-2002, 2008 Frank Wen <getfrank@gmail.com>
 
+Alongside the original eight GM kits, this directory contains FluidR3's
+variation presets Standard 1, Room 1, Power 1, Jazz 1 and Brush 1. These are
+used by the matching style presets (pop, indie, rock, R&B and acoustic).
+
 FluidR3 is released under the MIT license:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -33,8 +37,8 @@ Winfried Hubbe, Dylan, Tim, Gort and Uros Katic.
 
 ## GeneralUser GS extracts
 
-`standard2.sf2`, `standard3.sf2`, `808909.sf2`, `dance.sf2`, `sfx.sf2` and
-`cm64.sf2` are compact extracts from **GeneralUser GS** by S. Christian
+`808909.sf2`, `dance.sf2`, `sfx.sf2` and `cm64.sf2` are compact extracts from
+**GeneralUser GS** by S. Christian
 Collins (downloaded from the official GitHub mirror
 `mrbumpy409/GeneralUser-GS`).
 
@@ -43,5 +47,10 @@ music creation, use in software projects, modification and redistribution. The
 author notes that some contained samples came from freely available banks and
 that exact origins are not fully documented; no restricted samples were known
 to the author.
+
+GeneralUser GS `Standard 2` and `Standard 3` extracts were removed because
+their programmed samples clipped against several style presets; the equivalent
+FluidR3 `Standard 1`, `Room 1`, `Power 1`, `Jazz 1` and `Brush 1` variations are
+used instead.
 
 All extracts were generated with `tools/make_drum_sf2.py`.
