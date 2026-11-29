@@ -33,14 +33,18 @@ KITS_FLUID = {
     48: ("orchestra.sf2", "Orchestra"),
 }
 
-# GeneralUser GS fills the gaps FluidR3 lacks (SFX, Dance, 808/909 and the
-# CM-64 retro kit).  Its Standard 2/3 kits were removed: their programmed
-# samples clipped against several style presets.
+# GeneralUser GS supplies SFX and the CM-64 retro kit.  Its 808/909 and
+# Dance kits were removed because their samples clipped in the app.
 KITS_GU = {
-    25: ("808909.sf2", "808/909"),
-    26: ("dance.sf2", "Dance"),
     56: ("sfx.sf2", "SFX"),
     127: ("cm64.sf2", "CM-64/32L"),
+}
+
+# ChaosBank (CC0) supplies clean electronic kits: TR-909 for hip-hop/trap and
+# the SC-88P electronic kit for dance/EDM.
+KITS_CHAOS = {
+    24: ("dance.sf2", "Drum [Elec]"),
+    30: ("analog909.sf2", "Drum [TR909]"),
 }
 
 EOP_GEN = struct.pack("<HH", 0, 0)
@@ -191,7 +195,13 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: make_drum_sf2.py /path/to/FluidR3_GM.sf2")
     source = sys.argv[1]
-    kits = KITS_GU if "generaluser" in source.lower() else KITS_FLUID
+    lower = source.lower()
+    if "generaluser" in lower:
+        kits = KITS_GU
+    elif "chaos" in lower:
+        kits = KITS_CHAOS
+    else:
+        kits = KITS_FLUID
     os.makedirs(OUT_DIR, exist_ok=True)
     with open(source, "rb") as handle:
         sf2 = Sf2File(handle)

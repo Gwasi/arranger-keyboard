@@ -31,7 +31,7 @@ BASE_KITS = [
      "EDM, dance-pop, Eurodance, K-pop"),
     ("analog", "Analog 808", 25,
      "Hip-hop, trap, R&B, reggaeton"),
-    ("analog909", "808/909 Kit", 25,
+    ("analog909", "909 Kit", 25,
      "Trap, hip-hop, house, crunk"),
     ("jazz", "Jazz Kit", 32,
      "Jazz, swing, quiet storm, neo-soul"),
@@ -56,8 +56,8 @@ BASE_KIT_LABELS = {key: label for key, label, _, _ in BASE_KITS}
 
 DEFAULT_DRUM_SET = "standard"
 
-# Compact SF2 kits extracted from FluidR3 GM (MIT license, see DRUMKIT_LICENSE).
-# ``sfx`` is not present in FluidR3 and falls back to the macOS GM kit.
+# Compact SF2 kits extracted from FluidR3 GM, GeneralUser GS and ChaosBank
+# (see DRUMKIT_LICENSE.md for the licenses).
 SF2_FILES = {
     "standard": "standard.sf2",
     "standard1": "standard1.sf2",
@@ -68,7 +68,7 @@ SF2_FILES = {
     "electronic": "electronic.sf2",
     "dance": "dance.sf2",
     "analog": "analog808.sf2",
-    "analog909": "808909.sf2",
+    "analog909": "analog909.sf2",
     "jazz": "jazz.sf2",
     "jazz1": "jazz1.sf2",
     "brush": "brush.sf2",

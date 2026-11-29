@@ -37,10 +37,13 @@ Winfried Hubbe, Dylan, Tim, Gort and Uros Katic.
 
 ## GeneralUser GS extracts
 
-`808909.sf2`, `dance.sf2`, `sfx.sf2` and `cm64.sf2` are compact extracts from
-**GeneralUser GS** by S. Christian
-Collins (downloaded from the official GitHub mirror
+`sfx.sf2` and `cm64.sf2` are compact extracts from **GeneralUser GS** by
+S. Christian Collins (downloaded from the official GitHub mirror
 `mrbumpy409/GeneralUser-GS`).
+
+`analog909.sf2` and `dance.sf2` are compact extracts from **ChaosBank** by
+rKhive, released under **CC0 1.0** (no attribution required). They replace the
+GeneralUser GS 808/909 and Dance kits, whose samples clipped in the app.
 
 GeneralUser GS License v2.0 permits unrestricted use for private or commercial
 music creation, use in software projects, modification and redistribution. The
