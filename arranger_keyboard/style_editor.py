@@ -12,6 +12,7 @@ chord that is being played.
 """
 
 import copy
+import os
 import time
 
 import pygame
@@ -20,6 +21,7 @@ from core import KEYMAP, STYLES, load_user_styles, save_user_styles
 from drumsets import (BASE_KITS, BASE_KIT_LABELS, DEFAULT_DRUM_SET,
                       STYLE_DRUM_SETS, is_valid, label_for)
 from engine import NOTE_TRACKS
+from filedialog import open_audio_file
 
 # ---- palette -------------------------------------------------------------
 BG = "#12141a"
@@ -114,6 +116,7 @@ class StyleEditor:
         self.saved_style = None
         self.drum_rects = []
         self.drum_vol_rects = []
+        self.drum_file_rects = []
         self.note_vol_rects = []
         self._last_note_vol = {}
         self._last_drum_vol = {}
@@ -170,6 +173,7 @@ class StyleEditor:
         self.auditioning = False
         self.saved_style = None
         self._last_drum_vol = {}
+        self.drum_file_rects = []
         self.note_vol_rects = []
         self._last_note_vol = {}
         eng = app.engine
@@ -237,6 +241,9 @@ class StyleEditor:
         d.setdefault("fill_len", 4)
         if not is_valid(d.get("drum_kit")):
             d["drum_kit"] = DEFAULT_DRUM_SET
+        samples = d.setdefault("drum_samples", {})
+        if not isinstance(samples, dict):
+            d["drum_samples"] = {}
         nvols = d.setdefault("note_vols", {})
         for track in NOTE_TRACKS:
             try:
@@ -620,12 +627,39 @@ class StyleEditor:
 
     def _apply_drum_set(self):
         setter = getattr(self.app.synth, "set_drum_set", None)
-        if setter is None:
+        if setter is not None:
+            try:
+                setter(self.data.get("drum_kit", DEFAULT_DRUM_SET))
+            except Exception:
+                pass
+        samples = getattr(self.app.synth, "set_drum_samples", None)
+        if samples is not None:
+            try:
+                samples(self.data.get("drum_samples") or {})
+            except Exception:
+                pass
+
+    def _a_pick_drum_file(self, name):
+        path = open_audio_file("Choose %s sample" % str(name).upper())
+        if not path:
             return
-        try:
-            setter(self.data.get("drum_kit", DEFAULT_DRUM_SET))
-        except Exception:
-            pass
+        self._snapshot()
+        self.data.setdefault("drum_samples", {})[name] = path
+        if not self.app.synth.load_user_drum(name, path):
+            self.data["drum_samples"].pop(name, None)
+            self._say("Could not load that audio file.", 3.0)
+            return
+        self._changed()
+        self._say("%s: %s" % (name, os.path.basename(path)), 2.5)
+
+    def _a_clear_drum_file(self, name):
+        if name not in (self.data.get("drum_samples") or {}):
+            return
+        self._snapshot()
+        self.data["drum_samples"].pop(name, None)
+        self.app.synth.clear_user_drum(name)
+        self._changed()
+        self._say("%s: back to kit sound." % name, 2.0)
 
     def _apply_note_vols(self):
         eng = self.app.engine
@@ -861,6 +895,11 @@ class StyleEditor:
 
     def _grid_down(self, pos, button):
         steps = self.steps
+        if button == 3:
+            for rect, name in self.drum_file_rects:
+                if rect.collidepoint(pos):
+                    self._a_clear_drum_file(name)
+                    return
         for key, hit_rect, track_rect in self.note_vol_rects:
             if hit_rect.collidepoint(pos):
                 self._note_vol_down(key, track_rect, pos, button)
@@ -1466,10 +1505,26 @@ class StyleEditor:
         # drums ---------------------------------------------------------
         self.drum_rects = []
         self.drum_vol_rects = []
-        for label, dk, color, _, _ in DRUMS:
+        self.drum_file_rects = []
+        samples = self.data.get("drum_samples") or {}
+        for label, dk, color, name, _open in DRUMS:
             rect = pygame.Rect(GX, y, steps * sw, DRUM_H)
             self.drum_rects.append((dk, rect))
             vol = self._drum_vol(dk)
+            icon = pygame.Rect(8, y + (DRUM_H - 12) // 2, 14, 12)
+            custom = name in samples
+            hover_file = icon.collidepoint(mouse)
+            fill = "#3fb6ff" if custom else (
+                "#35405a" if hover_file else "#232936")
+            edge = "#b7efff" if (custom or hover_file) else LINE
+            pygame.draw.rect(sc, fill, icon, border_radius=2)
+            pygame.draw.rect(sc, edge, icon, 1, border_radius=2)
+            pygame.draw.rect(sc, edge, (icon.x + 1, icon.y + 1,
+                                        icon.w - 2, 3), border_radius=1)
+            if custom:
+                pygame.draw.circle(sc, "#06121c", icon.center, 2)
+            self.hits.append((icon, "pick_drum_file", name))
+            self.drum_file_rects.append((icon, name))
             pygame.draw.circle(sc, color if vol > 0 else DIM,
                                (28, y + DRUM_H // 2), 4)
             self._label(sc, label, 10, MUTED if vol > 0 else DIM,

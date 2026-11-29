@@ -1496,7 +1496,8 @@ class App:
         "name", "bpm", "len", "comp_voice", "comp_len", "kick", "snare",
         "rim", "hat", "open", "crash", "comp", "bass", "B", "intro", "fill",
         "ending", "bass_voice", "intro_bars", "ending_bars", "fill_len",
-        "drum_vols", "drum_kit", "note_vols", "snare_vel", "rim_vel",
+        "drum_vols", "drum_kit", "drum_samples", "note_vols",
+        "snare_vel", "rim_vel",
         "melody_voice", "melody2_voice", "phrase_voice",
         "melody_vel", "melody2_vel", "phrase_vel",
     ] + list(NOTE_TRACKS))
@@ -1637,6 +1638,7 @@ class App:
             "drum_vols": drum_vols,
             "note_vols": note_vols,
             "drum_kit": style.get("drum_kit") or recommend_set(name),
+            "drum_samples": dict(style.get("drum_samples") or {}),
             "sections": sections,
             "_extra": copy.deepcopy({k: v for k, v in style.items()
                                      if k not in self._STYLE_HANDLED}),
@@ -1698,6 +1700,7 @@ class App:
             "drum_vols": drum_vols,
             "note_vols": note_vols,
             "drum_kit": ed.get("drum_kit", DEFAULT_DRUM_SET),
+            "drum_samples": dict(ed.get("drum_samples") or {}),
             "intro_bars": int(ed.get("intro_bars", 1)),
             "ending_bars": int(ed.get("ending_bars", 1)),
             "fill_len": int(ed.get("fill_len", 4)),

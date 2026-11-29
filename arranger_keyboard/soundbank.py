@@ -118,6 +118,7 @@ class BankSynth:
 
         out_node = self._fx_mix if self._fx_ok else self._mixer
         self._destination = out_node
+        self._out_node = out_node
 
         self._voices = {}
         self._live_voices = {}
@@ -173,6 +174,8 @@ class BankSynth:
         _label, self._drum_parts = resolve_set(DEFAULT_DRUM_SET)
 
         self._sample_drums = {}
+        self._user_sample_drums = {}
+        self._user_sample_paths = {}
         for drum_name, (filename, gain) in SAMPLE_DRUMS.items():
             entry = self._load_sample_drum(filename, gain, out_node)
             if entry is not None:
@@ -667,9 +670,10 @@ class BankSynth:
             self._live_tails[int(midi)] = (sampler, key, token)
         self._later(tail, self._timed_stop, sampler, midi, key, token, LIVE_CH)
 
-    def _load_sample_drum(self, filename, gain, out_node, voices=4):
-        path = sample_path(filename)
-        if path is None:
+    def _load_sample_drum(self, filename, gain, out_node, voices=4,
+                          direct_path=None):
+        path = direct_path if direct_path is not None else sample_path(filename)
+        if path is None or not os.path.exists(str(path)):
             return None
         try:
             url = NSURL.fileURLWithPath_(str(path))
@@ -696,24 +700,23 @@ class BankSynth:
             return None
 
     def play_drum(self, name, vel=1.0, open_=False):
-        if not open_:
-            sample = self._sample_drums.get(name)
-            if sample is not None:
-                v = max(0.0, min(1.0, float(vel)))
-                if v <= 0.0:
-                    return
-                gain = (v ** 0.65) * sample["gain"]
-                with self._lock:
-                    players = sample["players"]
-                    player = players[sample["idx"]]
-                    sample["idx"] = (sample["idx"] + 1) % len(players)
-                    if not player.isPlaying():
-                        player.play()
-                    player.setVolume_(gain)
-                    player.scheduleBuffer_atTime_options_completionHandler_(
-                        sample["buffer"], None,
-                        av.AVAudioPlayerNodeBufferInterrupts, None)
+        sample = self._user_sample_drums.get(name) or self._sample_drums.get(name)
+        if sample is not None:
+            v = max(0.0, min(1.0, float(vel)))
+            if v <= 0.0:
                 return
+            gain = (v ** 0.65) * sample["gain"]
+            with self._lock:
+                players = sample["players"]
+                player = players[sample["idx"]]
+                sample["idx"] = (sample["idx"] + 1) % len(players)
+                if not player.isPlaying():
+                    player.play()
+                player.setVolume_(gain)
+                player.scheduleBuffer_atTime_options_completionHandler_(
+                    sample["buffer"], None,
+                    av.AVAudioPlayerNodeBufferInterrupts, None)
+            return
         part = "openhat" if open_ else name
         note = DRUM_NOTES.get(part)
         if note is None:
@@ -731,6 +734,51 @@ class BankSynth:
         with self._lock:
             self.drum_set_key = key
             self._drum_parts = parts
+
+    @staticmethod
+    def _stop_sample(entry):
+        if not entry:
+            return
+        for player in entry.get("players", ()):
+            try:
+                player.stop()
+            except Exception:
+                pass
+
+    def load_user_drum(self, name, path):
+        """Load a user-supplied audio file for one drum piece."""
+        entry = self._load_sample_drum(name, 1.0, self._out_node,
+                                       direct_path=path)
+        if entry is None:
+            return False
+        with self._lock:
+            old = self._user_sample_drums.get(name)
+            if old is not None:
+                self._stop_sample(old)
+            self._user_sample_drums[name] = entry
+            self._user_sample_paths[name] = path
+        return True
+
+    def clear_user_drum(self, name):
+        with self._lock:
+            old = self._user_sample_drums.pop(name, None)
+            self._user_sample_paths.pop(name, None)
+        self._stop_sample(old)
+
+    def set_drum_samples(self, mapping):
+        """Apply the custom drum samples stored in a style."""
+        mapping = mapping or {}
+        for name in list(self._user_sample_drums):
+            if name not in mapping:
+                self.clear_user_drum(name)
+        for name, path in mapping.items():
+            if not isinstance(path, str) or not path:
+                continue
+            if self._user_sample_paths.get(name) == path:
+                continue
+            if not self.load_user_drum(name, path):
+                with self._lock:
+                    self._user_sample_paths.pop(name, None)
 
     # ------------------------------------------------------------------
     def set_master(self, value):
@@ -832,7 +880,8 @@ class BankSynth:
                         sampler.sendController_withValue_onChannel_(123, 0, ch)
                     except Exception:
                         pass
-            for sample in self._sample_drums.values():
+            for sample in list(self._sample_drums.values()) + list(
+                    self._user_sample_drums.values()):
                 for player in sample["players"]:
                     try:
                         player.stop()

@@ -299,13 +299,18 @@ class Engine:
     def _apply_drum_set(self):
         """Tell the synth which drum set the current style uses."""
         setter = getattr(self.synth, "set_drum_set", None)
-        if setter is None:
-            return
-        key = self.style.get("drum_kit", DEFAULT_DRUM_SET)
-        try:
-            setter(key)
-        except Exception:
-            pass
+        if setter is not None:
+            key = self.style.get("drum_kit", DEFAULT_DRUM_SET)
+            try:
+                setter(key)
+            except Exception:
+                pass
+        samples = getattr(self.synth, "set_drum_samples", None)
+        if samples is not None:
+            try:
+                samples(self.style.get("drum_samples") or {})
+            except Exception:
+                pass
 
     def _preload_voices(self):
         """Start plugin instruments a style uses before they are needed."""
