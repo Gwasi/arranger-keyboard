@@ -582,7 +582,7 @@ class StyleEditor:
             for key, label, base, _overrides in STYLE_DRUM_SETS:
                 items.append((label + "  \u00b7  "
                               + BASE_KIT_LABELS.get(base, "Kit"), key))
-            anchor = self._drum_anchor or pygame.Rect(24, 142, 172, 20)
+            anchor = self._drum_anchor or pygame.Rect(280, 24, 130, 28)
             layout = {"cols": 3, "rows": 14, "row_h": 24, "width": 780}
         else:
             voices = [(label, key) for key, label in eng.voice_choices]
@@ -1357,15 +1357,22 @@ class StyleEditor:
         self._label(sc, "STYLE", 9, DIM, (126, 12))
         if self.dirty:
             self._label(sc, "* UNSAVED", 9, "#ffb02e", (170, 12))
-        name_rect = pygame.Rect(124, 24, 270, 28)
+        name_rect = pygame.Rect(124, 24, 150, 28)
         mouse = pygame.mouse.get_pos()
         hover = name_rect.collidepoint(mouse)
-        name = app._clip_text(self.data.get("name", "Untitled"), 16, 224, True)
+        name = app._clip_text(self.data.get("name", "Untitled"), 16, 112, True)
         self._label(sc, name, 16, TEXT, (name_rect.x, name_rect.y + 3))
         self._label(sc, "RENAME" if hover else "EDIT", 9,
                     "#3fb6ff" if hover else DIM, (name_rect.right, name_rect.y + 9),
                     right=True)
         self.hits.append((name_rect, "rename", None))
+
+        # Drum kit picker (top bar, beside the style name)
+        kit_label = label_for(self.data.get("drum_kit", DEFAULT_DRUM_SET))
+        kit_text = app._clip_text("KIT: " + kit_label, 9, 104, True)
+        self._drum_anchor = pygame.Rect(280, 24, 130, 28)
+        self._button(sc, self._drum_anchor, kit_text + "  v", "popup",
+                     "drum_kit", size=9)
 
         # tempo
         self._label(sc, "TEMPO", 9, DIM, (424, 12))
@@ -1487,11 +1494,6 @@ class StyleEditor:
 
         # step numbers
         top = 142
-        kit_label = label_for(self.data.get("drum_kit", DEFAULT_DRUM_SET))
-        kit_text = app._clip_text("KIT: " + kit_label, 9, 148, True)
-        self._drum_anchor = pygame.Rect(24, top, 172, 20)
-        self._button(sc, self._drum_anchor, kit_text + "  v", "popup",
-                     "drum_kit", size=9)
         for i in range(steps):
             x = GX + i * sw
             beat = i % 4 == 0

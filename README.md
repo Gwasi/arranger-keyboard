@@ -30,7 +30,7 @@ Open with **STYLE EDITOR** on the main screen. Every section (`INTRO`, `MAIN A`,
 * **Tools**: `PENCIL` paints notes (drag a note edge to resize); `SELECT` click-selects notes, Shift/Cmd-click toggles and drag-marquee selects many notes. Drag a selection to move all selected notes in time and pitch. `COPY`, `PASTE` and `DEL` buttons plus `Cmd/Ctrl+C`, `Cmd/Ctrl+X` (cut), `Cmd/Ctrl+V`, `Delete`/`Backspace`.
 * **Left-side controls**: MELODY, MELODY 2 and PHRASE volume sliders, saved per style.
 * **Navigation aids**: hover crosshair with note/step tooltip, floating `+`/`−` zoom buttons, and a draggable vertical scrollbar.
-* **KIT selector** above the drum lanes: 17 percussion kits plus 59 named style drum sets. Each set can mix kit pieces and is saved with the style. A small folder icon beside each drum lane opens a native file picker to load your own audio file for that piece (WAV/AIFF/MP3/M4A/CAF); right-click the icon to return to the kit sound. Custom sample paths are saved with the style.
+* **KIT selector** in the top bar beside the style name: 17 percussion kits plus 59 named style drum sets. Each set can mix kit pieces and is saved with the style. A small folder icon beside each drum lane opens a native file picker to load your own audio file for that piece (WAV/AIFF/MP3/M4A/CAF); right-click the icon to return to the kit sound. Custom sample paths are saved with the style.
 * **Editing utilities**: `COPY FROM` another section, `CLEAR`, undo/redo (`Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z`), save, save a copy, delete a user style, and audition controls (`> PLAY`, INTRO/MAIN A/MAIN B/FILL/ENDING triggers).
 * Editor shortcuts: `1`–`5` switch sections, `[` / `]` switch note tracks, `Space` play/stop, `Cmd/Ctrl+S` save.
 
