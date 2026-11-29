@@ -13,7 +13,7 @@ A macOS arranger-keyboard workstation built with Python, Pygame and Apple's Gene
 * **Arranger styles** with `INTRO`, `MAIN A`, `MAIN B`, `FILL` and `ENDING` sections. Switching A/B plays the fill first; `SYNC START` waits for a chord before starting.
 * **Chord detection**: two-key root + quality in the left-hand C2–D3 zone, or single-finger mode with a toggle on the LCD. Three or more held keys are read as a fingered chord. The LCD always shows the **C chord family** (transposing changes pitch, not the displayed chord letter).
 * **48-key keybed** (C2–B5). Left hand plays chords, right hand plays the melody voice; `HARMONY` adds a fifth above right-hand notes.
-* **Computer keyboard**: `Z–M` for the chord zone, `Q–P` for melody, `Space` to start/stop, `Esc` to quit.
+* **Computer keyboard**: `Z–M` for the chord zone, `Q–P` for melody, `Space` to start/stop, `Esc` to quit. Use **KEY SETTINGS** in the top bar to assign your own keys to main volume up/down, ACMP, SYNC START, START/STOP, INTRO, MAIN A, MAIN B, FILL and ENDING. Click a control and press the key you want; bindings are saved in `~/Library/Application Support/Arranger Keyboard/key_bindings.json`.
 * **MIDI input** from external keyboards. CC values ≥64 trigger: `20` ending, `21` start, `22` sync, `24` fill, `25` main A, `26` main B.
 * **Mixer**: master volume, MELODY / COMP / PAD / BASS part levels, TEMPO and TRANSPOSE fields. Click an LCD value and type to edit it; mouse wheel over knobs/fields adjusts them.
 * **Effects**: REVERB, CHORUS and SUSTAIN knobs. `ALL NOTES OFF` is a panic button.
@@ -85,6 +85,7 @@ The build bundles `assets/`, `arranger_keyboard/samples/` and `arranger_keyboard
 * `arranger_keyboard/vsthost.py` – VST3 helper processes and native editor windows
 * `arranger_keyboard/yamaha_style.py` – Yamaha SFF1/SFF2 + CASM style importer
 * `arranger_keyboard/fontkit.py` – Unicode font fallback
+* `arranger_keyboard/keybindings.py` – custom control-key bindings
 * `arranger_keyboard/drumsets.py` – drum kit catalog and style presets
 * `arranger_keyboard/drumkits/` – bundled SF2 kits and license
 * `tools/make_drum_sf2.py` – regenerates the compact SF2 kits from the upstream SoundFonts

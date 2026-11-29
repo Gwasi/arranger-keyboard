@@ -19,6 +19,7 @@ from core import (APP_H, APP_W, BLACK_PCS, COL_ACCENT, COL_EDGE, COL_LCD_TX,
 from drumsets import DEFAULT_DRUM_SET, recommend_set
 from engine import Engine, NOTE_TRACKS
 from filedialog import open_style_file
+from keybindings import (BINDABLE, action_for, load_bindings, save_bindings)
 from fontkit import UnicodeFonts
 from midi_input import MidiInput
 from style_editor import StyleEditor
@@ -363,6 +364,11 @@ class App:
         self.list_scroll = 0
         self.list_rows = 0
         self.list_visible_rows = 0
+        self.key_bindings = load_bindings()
+        self.settings_open = False
+        self.key_capture_action = None
+        self.settings_hits = []
+        self.settings_msg = ""
         self.plugin_manager_open = False
         self.plugin_search = ""
         self.plugin_search_focus = False
@@ -510,6 +516,10 @@ class App:
                                     "SAVE CURRENT SONG",
                                     self._open_save_dialog,
                                     bold=True, size=11, radius=10)
+        self.btn_settings = Button(self, (264, 22, 132, 26),
+                                   "KEY SETTINGS",
+                                   self._open_settings, bold=True, size=9,
+                                   radius=9)
         self.btn_plugins = Button(self, (408, 22, 132, 26),
                                   "PLUGIN MANAGER",
                                   self._open_plugin_manager, bold=True, size=9,
@@ -521,8 +531,8 @@ class App:
         self.buttons += [self.btn_acmp, self.btn_sync, self.btn_start,
                          self.btn_intro, self.btn_a, self.btn_b,
                          self.btn_fill, self.btn_ending, self.btn_panic,
-                         self.btn_save_song, self.btn_plugins,
-                         self.btn_style_editor]
+                         self.btn_save_song, self.btn_settings,
+                         self.btn_plugins, self.btn_style_editor]
 
         self.knobs = [
             Knob(self, (740, 74), "REVERB", 0, 100, 20,
@@ -1466,6 +1476,91 @@ class App:
     @staticmethod
     def _plugin_close_rect():
         return pygame.Rect(824, 76, 96, 26)
+
+    def _open_settings(self):
+        self._close_list()
+        self.plugin_manager_open = False
+        self.plugin_editor_open = False
+        self.settings_open = True
+        self.key_capture_action = None
+        self.settings_msg = ""
+        self._update_ui()
+
+    def _close_settings(self):
+        self.settings_open = False
+        self.key_capture_action = None
+        self._update_ui()
+
+    @staticmethod
+    def _settings_box():
+        return pygame.Rect(180, 68, 880, 624)
+
+    @staticmethod
+    def _settings_close_rect():
+        return pygame.Rect(1000, 82, 40, 28)
+
+    @staticmethod
+    def _settings_reset_rect():
+        return pygame.Rect(868, 640, 164, 32)
+
+    def _settings_mouse_down(self, pos):
+        if self._settings_close_rect().collidepoint(pos):
+            self._close_settings()
+            return
+        if self._settings_reset_rect().collidepoint(pos):
+            self.key_bindings = {"start": "space"}
+            save_bindings(self.key_bindings)
+            self.key_capture_action = None
+            self.settings_msg = "Defaults restored."
+            return
+        for rect, action in self.settings_hits:
+            if rect.collidepoint(pos):
+                self.key_capture_action = action
+                label = dict(BINDABLE)[action]
+                self.settings_msg = "Press a key for %s (Esc cancels)." % label
+                return
+
+    def _settings_key(self, event):
+        if self.key_capture_action:
+            if event.key == pygame.K_ESCAPE:
+                self.key_capture_action = None
+                self.settings_msg = "Capture cancelled."
+                return
+            name = pygame.key.name(event.key)
+            for action, key in list(self.key_bindings.items()):
+                if key == name:
+                    self.key_bindings[action] = None
+            self.key_bindings[self.key_capture_action] = name
+            save_bindings(self.key_bindings)
+            label = dict(BINDABLE)[self.key_capture_action]
+            self.settings_msg = "%s = %s" % (label, name.upper())
+            self.key_capture_action = None
+            return
+        if event.key == pygame.K_ESCAPE:
+            self._close_settings()
+
+    def _run_bound_action(self, action):
+        if action == "volume_up":
+            self._set_param_value("volume", self._param_value("volume") + 5)
+        elif action == "volume_down":
+            self._set_param_value("volume", self._param_value("volume") - 5)
+        elif action == "acmp":
+            self._acmp()
+        elif action == "sync":
+            self._sync()
+        elif action == "start":
+            self.engine.start_button()
+        elif action == "intro":
+            self._intro()
+        elif action == "main_a":
+            self._main("A")
+        elif action == "main_b":
+            self._main("B")
+        elif action == "fill":
+            self._fill()
+        elif action == "ending":
+            self._ending()
+        self._update_ui()
 
     def _open_plugin_manager(self):
         self._close_list()
@@ -2481,6 +2576,12 @@ class App:
             elif e.type == pygame.KEYDOWN:
                 self._dialog_key(e)
             return
+        elif self.settings_open:
+            if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                self._settings_mouse_down(e.pos)
+            elif e.type == pygame.KEYDOWN:
+                self._settings_key(e)
+            return
         elif self.style_editor_open:
             self.style_editor.handle_event(e)
             return
@@ -2518,11 +2619,12 @@ class App:
                 if e.key == pygame.K_ESCAPE:
                     self._close_list()
                 return
+            bound = action_for(self.key_bindings, pygame.key.name(e.key))
+            if bound is not None:
+                self._run_bound_action(bound)
+                return
             k = e.key
-            if k == pygame.K_SPACE:
-                self.engine.start_button()
-                self._update_ui()
-            elif k == pygame.K_ESCAPE:
+            if k == pygame.K_ESCAPE:
                 self.running = False
             else:
                 ch = self._key_char(e)
@@ -2769,6 +2871,54 @@ class App:
                              border_radius=2)
             self.text("SCROLL", 7, "#2c5411", True,
                       (box.right - 20, box.bottom - 12), right=True)
+
+    def _draw_settings(self, sc):
+        box = self._settings_box()
+        sc.blit(self.scrim, (0, 0))
+        pygame.draw.rect(sc, "#071820", box, border_radius=8)
+        pygame.draw.rect(sc, "#2f657b", box, 1, border_radius=8)
+        self.text("KEY SETTINGS", 14, "#dff9ff", True, (box.x + 20, box.y + 14))
+        close = self._settings_close_rect()
+        ch = close.collidepoint(pygame.mouse.get_pos())
+        pygame.draw.rect(sc, "#123442" if ch else "#0a202b", close,
+                         border_radius=4)
+        pygame.draw.rect(sc, "#3fb6ff" if ch else "#2f657b", close, 1,
+                         border_radius=4)
+        self.text("X", 10, "#dff9ff", True, center=close.center)
+
+        self.text("Click a control, then press a key. Esc cancels a capture.",
+                  10, "#6f9aaa", False, (box.x + 20, box.y + 42))
+        if self.settings_msg:
+            self.text(self.settings_msg, 10,
+                      "#8be9ff" if self.key_capture_action else "#b8e424",
+                      True, (box.x + 20, box.y + 58))
+
+        self.settings_hits = []
+        for index, (action, label) in enumerate(BINDABLE):
+            rect = pygame.Rect(box.x + 20, box.y + 78 + index * 48,
+                               box.w - 40, 40)
+            hover = rect.collidepoint(pygame.mouse.get_pos())
+            capturing = self.key_capture_action == action
+            pygame.draw.rect(sc, "#15495e" if hover or capturing else "#0c2d3b",
+                             rect, border_radius=5)
+            pygame.draw.rect(sc, "#3fb6ff" if capturing else "#2f657b",
+                             rect, 1, border_radius=5)
+            self.text(label, 12, "#dff9ff", True, (rect.x + 14, rect.y + 10))
+            key = self.key_bindings.get(action)
+            value = "<PRESS KEY>" if capturing else (
+                str(key).upper() if key else "UNASSIGNED")
+            self.text(value, 11, "#8be9ff" if capturing else (
+                "#dff9ff" if key else "#5f8293"), True,
+                (rect.right - 16, rect.y + 11), right=True)
+            self.settings_hits.append((rect, action))
+
+        reset = self._settings_reset_rect()
+        rh = reset.collidepoint(pygame.mouse.get_pos())
+        pygame.draw.rect(sc, "#10465f" if rh else "#0c2d3b", reset,
+                         border_radius=4)
+        pygame.draw.rect(sc, "#3fb6ff" if rh else "#2f657b", reset, 1,
+                         border_radius=4)
+        self.text("RESET DEFAULTS", 10, "#ffffff", True, center=reset.center)
 
     def _draw_plugin_manager(self, sc):
         box = self._plugin_box()
@@ -3094,6 +3244,8 @@ class App:
             self._draw_plugin_manager(sc)
         if self.plugin_editor_open:
             self._draw_plugin_editor(sc)
+        if self.settings_open:
+            self._draw_settings(sc)
         if self.style_editor_open:
             self.style_editor.draw(sc)
         if self.dialog is not None:
