@@ -18,12 +18,14 @@ class Engine:
         self._custom_style = None
         self.tempo = STYLES[0]["bpm"]
         self.melody_voice = "piano"
+        self.melody_voice2 = "strings"
         self.voice_choices = []
         self.voice_labels = {}
         self.refresh_voices()
         self.transpose = 0
         self.balance = 50
         self.melody_volume = 1.0
+        self.melody_volume2 = 0.0
         self.note_vols = dict((track, 1.0) for track in NOTE_TRACKS)
         self.comp_volume = 1.0
         self.pad_volume = 1.0
@@ -76,6 +78,8 @@ class Engine:
             self.voice_labels = dict(self.voice_choices)
             if self.melody_voice not in self.voice_labels:
                 self.melody_voice = "piano"
+            if self.melody_voice2 not in self.voice_labels:
+                self.melody_voice2 = "strings"
 
     def detect(self, notes):
         a = sorted(notes)
@@ -156,22 +160,27 @@ class Engine:
                 if self.waiting:
                     self._start(self.waiting == "I")
                 return "chord"
-            voice = "piano" if midi < SPLIT else self.melody_voice
-            outs = [midi + self.transpose]
+            if midi < SPLIT:
+                layers = (("piano", 1.0),)
+            else:
+                layers = ((self.melody_voice, self.melody_volume),
+                          (self.melody_voice2, self.melody_volume2))
+            notes = [midi + self.transpose]
             if self.harmony and midi >= SPLIT:
-                outs.append(midi + self.transpose + 7)
-            self.live[midi] = outs
+                notes.append(midi + self.transpose + 7)
             gain = self._voice_gain()
+            playing = []
             if gain > 0.0:
-                vel = velocity
-                if midi >= SPLIT:
-                    vel = vel * self.melody_volume
-                if vel > 0.0:
-                    for i, out in enumerate(outs):
+                for layer, (voice, level) in enumerate(layers):
+                    if level <= 0.0:
+                        continue
+                    for i, out in enumerate(notes):
+                        vel = velocity * level * (0.62 if i else 1.0)
                         self.synth.play_live(
-                            voice, out,
-                            self._gain_velocity(
-                                vel * (0.62 if i else 1.0), gain))
+                            voice, out, self._gain_velocity(vel, gain),
+                            layer=layer)
+                        playing.append((out, layer))
+            self.live[midi] = playing
             return "note"
 
     def note_off(self, midi):
@@ -180,24 +189,24 @@ class Engine:
             self.held.discard(midi)
             outs = self.live.pop(midi, None)
             if outs is not None:
-                for out in outs:
-                    self.synth.stop_live(out)
+                for out, layer in outs:
+                    self.synth.stop_live(out, layer=layer)
 
     def release_note(self, midi):
         """Sustain pedal lifted: the note fades with the voice's own decay."""
         with self.lock:
             outs = self.live.pop(midi, None)
             if outs is not None:
-                for out in outs:
-                    self.synth.release_live(out)
+                for out, layer in outs:
+                    self.synth.release_live(out, layer=layer)
 
     def panic_note(self, midi):
         """Stop a note immediately, ignoring the sustain knob."""
         with self.lock:
             outs = self.live.pop(midi, None)
             if outs is not None:
-                for out in outs:
-                    self.synth.panic_live(out)
+                for out, layer in outs:
+                    self.synth.panic_live(out, layer=layer)
 
     # ------------------------------------------------------------------
     def _bars(self, key):
@@ -372,8 +381,8 @@ class Engine:
         with self.lock:
             self._stop()
             for outs in self.live.values():
-                for out in outs:
-                    self.synth.panic_live(out)
+                for out, layer in outs:
+                    self.synth.panic_live(out, layer=layer)
             self.live.clear()
 
             index = data.get("style_index", 0)
@@ -409,6 +418,14 @@ class Engine:
             voice = data.get("voice")
             if voice in self.voice_labels:
                 self.melody_voice = voice
+            voice2 = data.get("voice2")
+            if voice2 in self.voice_labels:
+                self.melody_voice2 = voice2
+            try:
+                self.melody_volume2 = max(0.0, min(1.0,
+                    float(data.get("melody2_volume", 0.0))))
+            except (TypeError, ValueError):
+                self.melody_volume2 = 0.0
 
             try:
                 self.transpose = max(-12, min(12, int(data.get("transpose", 0))))
@@ -445,11 +462,14 @@ class Engine:
         with self.lock:
             self.tempo = max(50, min(200, int(round(value))))
 
-    def set_voice(self, voice):
+    def set_voice(self, voice, slot=1):
         with self.lock:
             if voice not in self.voice_labels:
                 return
-            self.melody_voice = voice
+            if slot == 2:
+                self.melody_voice2 = voice
+            else:
+                self.melody_voice = voice
             ensure = getattr(self.synth, "ensure_instrument", None)
             if ensure is not None:
                 ensure(voice)
@@ -466,9 +486,13 @@ class Engine:
         with self.lock:
             self.balance = max(0, min(100, int(round(value))))
 
-    def set_melody_volume(self, value):
+    def set_melody_volume(self, value, slot=1):
         with self.lock:
-            self.melody_volume = max(0.0, min(1.0, float(value)))
+            value = max(0.0, min(1.0, float(value)))
+            if slot == 2:
+                self.melody_volume2 = value
+            else:
+                self.melody_volume = value
 
     def set_note_track_volume(self, track, value):
         if track not in NOTE_TRACKS:
@@ -567,9 +591,12 @@ class Engine:
                 "mode": self.mode,
                 "voice": self.melody_voice,
                 "voice_label": self.voice_label(self.melody_voice),
+                "voice2": self.melody_voice2,
+                "voice2_label": self.voice_label(self.melody_voice2),
                 "harmony": self.harmony,
                 "balance": self.balance,
                 "melody_volume": self.melody_volume,
+                "melody2_volume": self.melody_volume2,
                 "comp_volume": self.comp_volume,
                 "pad_volume": self.pad_volume,
                 "bass_volume": self.bass_volume,

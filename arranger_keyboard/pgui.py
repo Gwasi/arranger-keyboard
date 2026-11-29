@@ -410,8 +410,14 @@ class App:
                                         SIDEBAR_W, SIDEBAR_H)
         self.song_panel_img = rounded_surface(
             SIDEBAR_W, SIDEBAR_H, 10, "#111b24", "#080d13", "#2b4150")
-        self.harmony_toggle = pygame.Rect(596, 68, 66, 17)
-        self.voice_ui_rect = pygame.Rect(522, 68, 68, 17)
+        # Harmony now sits in the LCD chord card, beside the ACMP pill.
+        self.harmony_toggle = pygame.Rect(180, 123, 66, 15)
+        self.voice_ui_rects = {
+            1: pygame.Rect(486, 80, 20, 12),
+            2: pygame.Rect(642, 80, 20, 12),
+        }
+        self.voice_vol_rects = {}
+        self.voice_vol_drag = None
         self.notice_msg = ""
         self.notice_until = 0.0
         self.midi_notes = set()
@@ -1290,10 +1296,14 @@ class App:
             "bass_vol": self.bass_vol_ctl.fmt(self.bass_vol_ctl.value),
             "section": section,
             "voice": s.get("voice_label", self.engine.voice_label(s["voice"])),
+            "voice2": s.get("voice2_label",
+                            self.engine.voice_label(s["voice2"])),
+            "melody2_vol": "%d%%" % int(round(s["melody2_volume"] * 100)),
         }
         self.name_hits = {
             "style": pygame.Rect(52, 66, 294, 44),
-            "voice": pygame.Rect(358, 66, 310, 44),
+            "voice1": pygame.Rect(358, 66, 150, 44),
+            "voice2": pygame.Rect(514, 66, 150, 44),
         }
         self.btn_acmp.set_on(s["acmp"])
         self.btn_sync.set_on(s["sync"])
@@ -1355,8 +1365,8 @@ class App:
         self._notify("Imported %s" % name, 4.0)
         return True
 
-    def _voice(self, voice):
-        self.engine.set_voice(voice)
+    def _voice(self, voice, slot=1):
+        self.engine.set_voice(voice, slot=slot)
         self._update_ui()
 
     @staticmethod
@@ -1409,7 +1419,7 @@ class App:
         self._close_list()
         self.list_overlay = kind
         self.list_scroll = 0
-        if kind == "voice":
+        if str(kind).startswith("voice"):
             self.engine.refresh_voices()
         self._refresh_list_hits()
 
@@ -1463,7 +1473,8 @@ class App:
                     # fallback to built-in
                     self._style(0)
         else:
-            self._voice(value)
+            slot = 2 if kind == "voice2" else 1
+            self._voice(value, slot=slot)
 
     @staticmethod
     def _plugin_box():
@@ -2301,6 +2312,13 @@ class App:
                 "pad_vol": self.pad_vol_ctl.value,
                 "bass_vol": self.bass_vol_ctl.value}[key]
 
+    def _set_voice_volume(self, slot, value):
+        value = max(0, min(100, int(round(value))))
+        self.engine.set_melody_volume(value / 100.0, slot=slot)
+        if slot == 1:
+            self.melody_vol_ctl.set_value(value)
+        self._update_ui()
+
     def _set_param_value(self, key, value):
         value = int(round(value))
         if key == "tempo":
@@ -2448,14 +2466,20 @@ class App:
                 if rect.collidepoint(pos):
                     self._load_song(song)
                     return
+        for slot, rect in self.voice_vol_rects.items():
+            if rect.inflate(0, 10).collidepoint(pos):
+                self.voice_vol_drag = slot
+                self._set_voice_volume(
+                    slot, (pos[0] - rect.x) / float(max(1, rect.w)) * 100.0)
+                return
         if self.harmony_toggle.collidepoint(pos):
             self._toggle_harmony()
             return
-        if (self.state.get("voice", "").startswith(("vst3:", "au:"))
-                and self.voice_ui_rect.collidepoint(pos)):
-            voice = self.state["voice"]
-            self._open_plugin_editor(voice, self.engine.voice_label(voice))
-            return
+        for slot, rect in self.voice_ui_rects.items():
+            key = self.state.get("voice" if slot == 1 else "voice2", "")
+            if key.startswith(("vst3:", "au:")) and rect.collidepoint(pos):
+                self._open_plugin_editor(key, self.engine.voice_label(key))
+                return
         for knob in self.knobs:
             if knob.rect.collidepoint(pos):
                 self.active_knob = knob
@@ -2482,6 +2506,9 @@ class App:
             self._key_press(m)
 
     def _mouse_up(self, pos):
+        if self.voice_vol_drag is not None:
+            self.voice_vol_drag = None
+            return
         if self.active_knob is not None:
             self.active_knob.dragging = False
             self.active_knob = None
@@ -2506,6 +2533,13 @@ class App:
             self.mouse_note = None
 
     def _mouse_move(self, pos):
+        if self.voice_vol_drag is not None:
+            rect = self.voice_vol_rects.get(self.voice_vol_drag)
+            if rect is not None:
+                self._set_voice_volume(
+                    self.voice_vol_drag,
+                    (pos[0] - rect.x) / float(max(1, rect.w)) * 100.0)
+            return
         if self.active_knob is not None:
             self.active_knob.drag_to(pos)
             return
@@ -2543,6 +2577,12 @@ class App:
             self._refresh_list_hits()
             return
         pos = pygame.mouse.get_pos()
+        for slot, rect in self.voice_vol_rects.items():
+            if rect.inflate(0, 10).collidepoint(pos):
+                cur = (self.engine.melody_volume if slot == 1
+                       else self.engine.melody_volume2)
+                self._set_voice_volume(slot, cur * 100 + direction * 5)
+                return
         if self.sidebar_open and self.song_sidebar.collidepoint(pos):
             span = max(0, len(self.songs) - SONG_ROWS)
             self.song_scroll = max(0, min(span,
@@ -2677,16 +2717,7 @@ class App:
         else:
             pygame.draw.circle(sc, "#4e7614", led, 3, 1)
         color = "#ccf032" if on else ("#0c2405" if hover else "#294d10")
-        self.text(label, 8, color, True, (rect.x + 17, rect.y + 3))
-
-        voice = self.state.get("voice", "")
-        if voice.startswith(("vst3:", "au:")):
-            urect = self.voice_ui_rect
-            uhover = urect.collidepoint(mouse)
-            pygame.draw.rect(sc, "#102c07" if uhover else "#173c0a",
-                             urect, border_radius=8)
-            pygame.draw.rect(sc, "#0c2405", urect, 1, border_radius=8)
-            self.text("OPEN UI", 8, "#ccf032", True, urect.center, center=True)
+        self.text(label, 8, color, True, (rect.x + 17, rect.y + 2))
 
     def _draw_lcd_params(self, sc):
         mouse = pygame.mouse.get_pos()
@@ -3116,8 +3147,8 @@ class App:
 
         # Row 1: STYLE & VOICE selector cards
         style_card = self.name_hits["style"]
-        voice_card = self.name_hits["voice"]
-        for card in (style_card, voice_card):
+        for card in (style_card, self.name_hits["voice1"],
+                     self.name_hits["voice2"]):
             hot = card.collidepoint(mouse) and self.list_overlay is None
             pygame.draw.rect(sc, "#9ec921" if hot else "#a8d922", card, border_radius=5)
             pygame.draw.rect(sc, "#2c5411" if hot else "#5f8a18", card, 1, border_radius=5)
@@ -3126,11 +3157,47 @@ class App:
                   15, COL_LCD_TX, True, (style_card.x + 10, style_card.y + 21))
         self.text("v", 9, "#2c5411", True, (style_card.right - 14, style_card.y + 26))
 
-        self.text("VOICE", 8, "#2c5411", True, (voice_card.x + 10, voice_card.y + 6))
-        self.text(self._clip_text(self.view.get("voice", ""), 15, voice_card.w - 28, True),
-                  15, COL_LCD_TX, True, (voice_card.x + 10, voice_card.y + 21))
-        self.text("v", 9, "#2c5411", True, (voice_card.right - 14, voice_card.y + 26))
-        self._draw_lcd_toggles(sc)
+        self.voice_vol_rects = {}
+        for slot, kind, key_name, value_key in (
+                (1, "voice1", "voice", "voice"),
+                (2, "voice2", "voice2", "voice2")):
+            card = self.name_hits[kind]
+            hot = card.collidepoint(mouse) and self.list_overlay is None
+            pygame.draw.rect(sc, "#9ec921" if hot else "#a8d922", card,
+                             border_radius=5)
+            pygame.draw.rect(sc, "#2c5411" if hot else "#5f8a18", card, 1,
+                             border_radius=5)
+            self.text("VOICE %d" % slot, 8, "#2c5411", True,
+                      (card.x + 8, card.y + 4))
+            self.text(self._clip_text(self.view.get(key_name, ""), 13,
+                                      card.w - 16, True),
+                      13, COL_LCD_TX, True, (card.x + 8, card.y + 17))
+            vol_rect = pygame.Rect(card.x + 8, card.y + 34, card.w - 44, 5)
+            self.voice_vol_rects[slot] = vol_rect
+            level = (self.engine.melody_volume if slot == 1
+                     else self.engine.melody_volume2)
+            pygame.draw.rect(sc, "#2c5411", vol_rect, border_radius=2)
+            fw = int(round(vol_rect.w * level))
+            if fw > 0:
+                pygame.draw.rect(sc, "#0c2405",
+                                 (vol_rect.x, vol_rect.y, max(2, fw),
+                                  vol_rect.h), border_radius=2)
+            kx = vol_rect.x + max(2, min(vol_rect.w - 2, fw))
+            pygame.draw.circle(sc, "#ccf032", (kx, vol_rect.centery),
+                               4 if vol_rect.inflate(0, 10).collidepoint(mouse)
+                               else 3)
+            self.text("%d%%" % int(round(level * 100)), 8, "#2c5411", True,
+                      (card.right - 6, card.y + 31), right=True)
+            self.text("v", 8, "#2c5411", True,
+                      (card.right - 10, card.y + 4))
+            ui_key = self.state.get(value_key, "")
+            if ui_key.startswith(("vst3:", "au:")):
+                urect = self.voice_ui_rects[slot]
+                uh = urect.collidepoint(mouse)
+                pygame.draw.rect(sc, "#173c0a" if uh else "#102c07", urect,
+                                 border_radius=4)
+                pygame.draw.rect(sc, "#0c2405", urect, 1, border_radius=4)
+                self.text("UI", 7, "#ccf032", True, center=urect.center)
 
         # Row 2 Left: CHORD HERO CARD
         chord_card = pygame.Rect(52, 118, 260, 72)
@@ -3152,6 +3219,7 @@ class App:
         if hint:
             self.text(self._clip_text(hint, 9, chord_card.w - 20, True),
                       9, "#1f460b", True, (chord_card.x + 10, chord_card.bottom - 15))
+        self._draw_lcd_toggles(sc)
 
         # Row 2 Right + Row 3: Global Params & 4-Part Mixer Strip
         self._draw_lcd_params(sc)

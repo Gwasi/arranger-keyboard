@@ -371,16 +371,17 @@ class Synth:
             self.timed[idx] = voice
         return idx
 
-    def play_live(self, voice, midi, vel=0.5):
-        if midi in self.live:
-            self.panic_live(midi)
+    def play_live(self, voice, midi, vel=0.5, layer=0):
+        key = (int(midi), int(layer))
+        if key in self.live:
+            self.panic_live(midi, layer=layer)
         idx = self.play(voice, midi, LIVE_SECONDS, vel, live=True)
-        self.live[midi] = idx
+        self.live[key] = idx
         return idx
 
-    def stop_live(self, midi, fade_ms=150):
+    def stop_live(self, midi, fade_ms=150, layer=0):
         """Key released: the sustain knob decides how long the note rings."""
-        idx = self.live.pop(midi, None)
+        idx = self.live.pop((int(midi), int(layer)), None)
         if idx is None:
             return
         self.live_idx.discard(idx)
@@ -392,13 +393,13 @@ class Synth:
         else:
             self._fade_channel(idx, fade_ms)
 
-    def release_live(self, midi):
+    def release_live(self, midi, layer=0):
         """Sustain pedal lifted: fade with a short natural decay."""
-        self.stop_live(midi, 120)
+        self.stop_live(midi, 120, layer=layer)
 
-    def panic_live(self, midi):
+    def panic_live(self, midi, layer=0):
         """Stop a note right away, ignoring the sustain knob."""
-        idx = self.live.pop(midi, None)
+        idx = self.live.pop((int(midi), int(layer)), None)
         if idx is None:
             return
         self.live_idx.discard(idx)
@@ -464,8 +465,10 @@ class Synth:
         pass
 
     def all_notes_off(self):
-        for midi in list(self.live):
-            self.panic_live(midi)
+        for key in list(self.live):
+            idx = self.live.pop(key)
+            self.live_idx.discard(idx)
+            pygame.mixer.Channel(idx).stop()
         for i in range(self.n):
             if i not in self.live_idx:
                 pygame.mixer.Channel(i).fadeout(80)

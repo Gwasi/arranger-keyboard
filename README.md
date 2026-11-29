@@ -12,12 +12,12 @@ A macOS arranger-keyboard workstation built with Python, Pygame and Apple's Gene
 
 * **Arranger styles** with `INTRO`, `MAIN A`, `MAIN B`, `FILL` and `ENDING` sections. Switching A/B plays the fill first; `SYNC START` waits for a chord before starting.
 * **Chord detection**: two-key root + quality in the left-hand C2–D3 zone, or single-finger mode with a toggle on the LCD. Three or more held keys are read as a fingered chord. The LCD always shows the **C chord family** (transposing changes pitch, not the displayed chord letter).
-* **48-key keybed** (C2–B5). Left hand plays chords, right hand plays the melody voice; `HARMONY` adds a fifth above right-hand notes.
+* **48-key keybed** (C2–B5). Left hand plays chords; the right hand plays two independent melody layers — **VOICE 1** and **VOICE 2** — at the same time. Each box on the LCD has its own voice selector and volume slider; VOICE 2 starts muted at 0%, so raise its slider to add the second layer. Plugin voices show a small **UI** button in their box. The `HARMONY` toggle sits next to the ACMP indicator in the chord card and adds a fifth above right-hand notes in both layers.
 * **Computer keyboard**: `Z–M` for the chord zone, `Q–P` for melody, `Space` to start/stop, `Esc` to quit. Use **KEY SETTINGS** in the top bar to assign your own keys to main volume up/down, ACMP, SYNC START, START/STOP, INTRO, MAIN A, MAIN B, FILL and ENDING. Click a control and press the key you want; bindings are saved in `~/Library/Application Support/Arranger Keyboard/key_bindings.json`.
 * **MIDI input** from external keyboards. CC values ≥64 trigger: `20` ending, `21` start, `22` sync, `24` fill, `25` main A, `26` main B.
-* **Mixer**: master volume, MELODY / COMP / PAD / BASS part levels, TEMPO and TRANSPOSE fields. Click an LCD value and type to edit it; mouse wheel over knobs/fields adjusts them.
+* **Mixer**: master volume, per-voice volumes (inside the VOICE 1 / VOICE 2 boxes), MELODY / COMP / PAD / BASS part levels, TEMPO and TRANSPOSE fields. Drag a voice slider or scroll over it to set the level; click an LCD value to type, and use knobs/fields with drag or wheel.
 * **Effects**: REVERB, CHORUS and SUSTAIN knobs. `ALL NOTES OFF` is a panic button.
-* **Song library**: save, load, rename and delete complete songs in the right-hand panel. Saved songs include style, tempo, transpose, voices and mixer state.
+* **Song library**: save, load, rename and delete complete songs in the right-hand panel. Saved songs include style, tempo, transpose, both voices and their levels, harmony and mixer state.
 
 ### Style editor
 

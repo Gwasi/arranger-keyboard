@@ -270,13 +270,14 @@ class BankSynth:
         self._later(dur + self._release_tail(voice),
                     self._timed_stop, sampler, midi, key, token, TIMED_CH)
 
-    def _timed_stop(self, sampler, midi, key, token, channel=TIMED_CH):
+    def _timed_stop(self, sampler, midi, key, token, channel=TIMED_CH,
+                    layer=0):
         with self._lock:
             if self._tokens.get(key) != token:
                 return
             del self._tokens[key]
             if channel == LIVE_CH:
-                self._live_tails.pop(int(midi), None)
+                self._live_tails.pop((int(midi), int(layer)), None)
             elif (id(sampler), LIVE_CH, int(midi)) in self._tokens:
                 return
             self._stop(sampler, midi, channel)
@@ -362,9 +363,9 @@ class BankSynth:
 
     def _detach_unit(self, key):
         with self._lock:
-            for midi, (voice, _) in list(self._live.items()):
+            for (midi, layer), (voice, _) in list(self._live.items()):
                 if voice == key:
-                    self.panic_live(midi)
+                    self.panic_live(midi, layer=layer)
             self.stop_timed(key)
             self._plugin_queue.pop(key, None)
             self._preview_keys.discard(key)
@@ -608,7 +609,7 @@ class BankSynth:
                 if sampler is not None and (id(sampler), LIVE_CH, midi) not in self._tokens:
                     self._stop(sampler, midi, channel)
 
-    def play_live(self, voice, midi, vel=0.5):
+    def play_live(self, voice, midi, vel=0.5, layer=0):
         if float(vel) <= 0.0:
             return
         sampler = self._live_voices.get(voice)
@@ -621,54 +622,57 @@ class BankSynth:
             sampler = self._plugin_units.get(voice)
             if sampler is None:
                 return
+        key = (int(midi), int(layer))
         with self._lock:
-            if midi in self._live or int(midi) in self._live_tails:
-                self.panic_live(midi)
+            if key in self._live or key in self._live_tails:
+                self.panic_live(midi, layer=layer)
             self._start(sampler, midi, vel, LIVE_CH)
-            self._live[midi] = (voice, sampler)
+            self._live[key] = (voice, sampler)
             self._seq += 1
             self._tokens[(id(sampler), LIVE_CH, int(midi))] = self._seq
 
-    def stop_live(self, midi, fade_ms=150):
+    def stop_live(self, midi, fade_ms=150, layer=0):
         """Release a played note; the sustain knob decides how long it rings."""
-        self._stop_live_with_tail(midi, self._sustain_tail())
+        self._stop_live_with_tail(midi, self._sustain_tail(), layer=layer)
 
-    def release_live(self, midi):
+    def release_live(self, midi, layer=0):
         """Release a note with the voice's natural decay (sustain pedal up)."""
         with self._lock:
-            item = self._live.get(midi)
+            item = self._live.get((int(midi), int(layer)))
             voice = item[0] if item is not None else None
-        self._stop_live_with_tail(midi, self._release_tail(voice))
+        self._stop_live_with_tail(midi, self._release_tail(voice), layer=layer)
 
-    def panic_live(self, midi):
+    def panic_live(self, midi, layer=0):
         """Stop a note right away, ignoring the sustain knob."""
-        self._stop_live_with_tail(midi, 0.0)
+        self._stop_live_with_tail(midi, 0.0, layer=layer)
 
-    def _stop_live_with_tail(self, midi, tail):
+    def _stop_live_with_tail(self, midi, tail, layer=0):
+        live_key = (int(midi), int(layer))
         with self._lock:
             for events in self._plugin_queue.values():
                 events[:] = [event for event in events
                              if not (event[0] == "live" and event[1] == midi)]
-            pending = self._live_tails.pop(int(midi), None)
-            item = self._live.pop(midi, None)
+            pending = self._live_tails.pop(live_key, None)
+            item = self._live.pop(live_key, None)
             if pending is not None:
                 self._tokens.pop(pending[1], None)
             if item is None and pending is None:
                 return
             if item is not None:
                 voice, sampler = item
-                key = (id(sampler), LIVE_CH, int(midi))
+                token_key = (id(sampler), LIVE_CH, int(midi))
             else:
-                sampler, key, _token = pending
+                sampler, token_key, _token = pending
             if tail <= 0.02:
-                self._tokens.pop(key, None)
+                self._tokens.pop(token_key, None)
                 self._stop(sampler, midi, LIVE_CH)
                 return
             self._seq += 1
             token = self._seq
-            self._tokens[key] = token
-            self._live_tails[int(midi)] = (sampler, key, token)
-        self._later(tail, self._timed_stop, sampler, midi, key, token, LIVE_CH)
+            self._tokens[token_key] = token
+            self._live_tails[live_key] = (sampler, token_key, token)
+        self._later(tail, self._timed_stop, sampler, midi, token_key, token,
+                    LIVE_CH, layer)
 
     def _load_sample_drum(self, filename, gain, out_node, voices=4,
                           direct_path=None):
@@ -868,7 +872,7 @@ class BankSynth:
             self._live.clear()
             for events in self._plugin_queue.values():
                 events.clear()
-            for midi, (_, sampler) in live:
+            for (midi, _layer), (_, sampler) in live:
                 self._stop(sampler, midi, LIVE_CH)
             samplers = (list(self._voices.values())
                         + list(self._live_voices.values())
