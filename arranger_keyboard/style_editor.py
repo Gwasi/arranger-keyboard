@@ -666,6 +666,12 @@ class StyleEditor:
         for track in NOTE_TRACKS:
             eng.set_note_track_volume(track, self._note_vol(track))
 
+    def _a_note_vol_step(self, arg):
+        track, delta = arg
+        self._snapshot()
+        self._set_note_vol(track, self._note_vol(track) + delta / 100.0)
+        self._changed()
+
     def _preview_drum_set(self):
         synth = self.app.synth
         for name, vel in (("kick", 0.55), ("hat", 0.35), ("snare", 0.45)):
@@ -900,10 +906,6 @@ class StyleEditor:
                 if rect.collidepoint(pos):
                     self._a_clear_drum_file(name)
                     return
-        for key, hit_rect, track_rect in self.note_vol_rects:
-            if hit_rect.collidepoint(pos):
-                self._note_vol_down(key, track_rect, pos, button)
-                return
         if (self.timeline_rect is not None
                 and self.timeline_rect.collidepoint(pos)):
             self.paste_step = max(0, min(steps - 1, self._step_at(pos[0])))
@@ -969,25 +971,6 @@ class StyleEditor:
         step, row = self._bass_cell(pos)
         self.drag = {"kind": "marquee", "start": (step, row),
                      "cur": (step, row)}
-
-    def _note_vol_down(self, key, track, pos, button):
-        self._snapshot()
-        if button == 3:
-            cur = self._note_vol(key)
-            if cur > 0.0:
-                self._last_note_vol[key] = cur
-                target = 0.0
-            else:
-                target = self._last_note_vol.get(key, 1.0)
-                if target <= 0.0:
-                    target = 1.0
-            if self._set_note_vol(key, target):
-                self._changed()
-            return
-        value = (pos[0] - track.x) / float(max(1, track.w))
-        if self._set_note_vol(key, value):
-            self._changed()
-        self.drag = {"kind": "note_vol", "key": key, "track": track}
 
     def _drum_vol_down(self, key, track, pos, button):
         self._snapshot()
@@ -1136,12 +1119,6 @@ class StyleEditor:
         if not drag or not self.data:
             return
         steps = self.steps
-        if drag["kind"] == "note_vol":
-            track = drag["track"]
-            val = (pos[0] - track.x) / float(max(1, track.w))
-            if self._set_note_vol(drag["key"], val):
-                self._changed()
-            return
         if drag["kind"] == "drum_vol":
             track = drag["track"]
             val = (pos[0] - track.x) / float(max(1, track.w))
@@ -1222,10 +1199,6 @@ class StyleEditor:
         self.drag = None
         if not drag or not self.data:
             return
-        if drag["kind"] == "note_vol":
-            if not (self.auditioning and self.app.engine.running):
-                self._preview_note_track(drag["key"])
-            return
         if drag["kind"] == "drum_vol":
             if not (self.auditioning and self.app.engine.running):
                 self._preview_cell("drum", drag["key"])
@@ -1252,11 +1225,9 @@ class StyleEditor:
             return
         if self.data:
             pos = pygame.mouse.get_pos()
-            for key, hit_rect, _ in self.note_vol_rects:
-                if hit_rect.collidepoint(pos):
-                    self._snapshot()
-                    if self._set_note_vol(key, self._note_vol(key) + 0.05 * direction):
-                        self._changed()
+            for key, minus, plus in self.note_vol_rects:
+                if minus.collidepoint(pos) or plus.collidepoint(pos):
+                    self._a_note_vol_step((key, 5 if direction > 0 else -5))
                     return
             for key, hit_rect, _ in self.drum_vol_rects:
                 if hit_rect.collidepoint(pos):
@@ -1707,33 +1678,20 @@ class StyleEditor:
         self._label(sc, "wheel: octave", 8, DIM, (24, ry0 + 14))
         self._label(sc, "shift+wheel: 1", 8, DIM, (24, ry0 + 26))
 
-        # Per-track volume sliders (MELODY / MELODY 2 / PHRASE)
+        # Per-track volume buttons (MELODY / MELODY 2 / PHRASE)
         self.note_vol_rects = []
         for i, (key, label, _, color) in enumerate(
                 [t for t in NOTE_TRACK_UI if t[0] != "bass"]):
             yy = ry0 + 40 + i * 22
             vol = self._note_vol(key)
-            self._label(sc, label, 8, MUTED if vol > 0 else DIM, (24, yy))
-            tr = pygame.Rect(58, yy + 1, 44, 7)
-            hit = pygame.Rect(54, yy - 4, 56, 16)
-            self.note_vol_rects.append((key, hit, tr))
-            active = (self.drag and self.drag.get("kind") == "note_vol"
-                      and self.drag.get("key") == key)
-            hover = (not self.drag) and hit.collidepoint(mouse)
-            self._rr(sc, tr, "#171a22", 4,
-                     "#485268" if (hover or active) else LINE)
-            fw = int(round(tr.w * vol))
-            if fw > 0:
-                self._rr(sc, pygame.Rect(tr.x, tr.y, max(3, fw), tr.h),
-                         color, 4)
-            kx = tr.x + max(2, min(tr.w - 2, fw))
-            pygame.draw.circle(
-                sc, WHITE if (hover or active) else "#d7dfeb",
-                (kx, tr.centery), 4 if (hover or active) else 3)
+            self._label(sc, label, 8, MUTED if vol > 0 else DIM, (24, yy + 1))
+            minus = pygame.Rect(72, yy, 16, 14)
+            plus = pygame.Rect(110, yy, 16, 14)
+            self._button(sc, minus, "-", "note_vol_step", (key, -5), size=10)
+            self._button(sc, plus, "+", "note_vol_step", (key, 5), size=10)
             self._label(sc, "%d" % int(round(vol * 100)), 8,
-                        TEXT if (hover or active) else (
-                            MUTED if vol > 0 else DIM),
-                        (128, yy + 1), right=True)
+                        TEXT if vol > 0 else DIM, (99, yy + 3), center=True)
+            self.note_vol_rects.append((key, minus, plus))
 
         # Paste anchor line
         pygame.draw.line(sc, "#3fb6ff", (px, y), (px, ry0 + h), 1)
