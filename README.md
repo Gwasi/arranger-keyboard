@@ -38,7 +38,7 @@ Open with **STYLE EDITOR** on the main screen. Every section (`INTRO`, `MAIN A`,
 
 * Built-in styles: **8Beat Pop, Dance Pop, Rock, Bossa Nova, Waltz, Pop Ballad, Slow Go Go, Country**.
 * User styles live in `~/Library/Application Support/Arranger Keyboard/user_styles.json` and load automatically at startup.
-* **Yamaha style import**: click **IMPORT .STY** in the STYLE list or drag a `.sty`, `.prs`, `.sst` or `.bcs` file onto the window. SFF1/SFF2 markers and CASM channel maps are converted into editable Main A/Main B, Fill, Intro and Ending patterns, including melody/phrase tracks. Imported styles are saved to the user style library.
+* **Yamaha style import**: click **IMPORT .STY** in the STYLE list or drag a `.sty`, `.prs`, `.sst` or `.bcs` file onto the window. SFF1/SFF2 markers and CASM channel maps are converted into editable Main A/Main B, Fill, Intro and Ending patterns. The app now keeps the pitched lines on Yamaha's Chord 1/2 parts as background melodies (folded into the MELODY 2 / PHRASE tracks) instead of throwing their notes away. Imported styles are saved to the user style library — re-import a style after this update to pick up its background melodies.
 
 ### Plugins
 

@@ -135,11 +135,12 @@ def _section_events(track, start, end, index):
 
 
 def _collect(events, step_ticks, max_steps, mapping):
-    """Return (drum_steps, bass_notes, comp_steps, programs)."""
+    """Return (drums, bass, comp, programs, note_tracks, background)."""
     drums = defaultdict(set)
     bass = []
     comp = set()
     notes = defaultdict(list)
+    background = []
     programs = {}
     active = {}
     durations = {}
@@ -164,7 +165,11 @@ def _collect(events, step_ticks, max_steps, mapping):
             elif dest == 10:
                 bass.append((msg.channel, step, msg.note))
             elif dest in (11, 12):
+                # Chord 1/2 parts also carry the style's background melody
+                # (arpeggios and counter-lines).  Keep their pitches instead
+                # of reducing them to plain comp on/off steps.
                 comp.add(step)
+                background.append((msg.channel, step, msg.note))
             elif dest in (13, 14, 15):
                 notes[dest].append((msg.channel, step, msg.note))
         else:
@@ -181,9 +186,7 @@ def _collect(events, step_ticks, max_steps, mapping):
             note -= 12
         bass_entries.append([step, note, dur, 0, 0])
 
-    note_tracks = {}
-    for dest, entries in notes.items():
-        track = {13: "phrase", 14: "melody", 15: "melody2"}[dest]
+    def notes_to_entries(entries):
         converted = []
         for channel, step, note in entries:
             dur = max(1, min(32, durations.get((channel, note), 2)))
@@ -192,9 +195,16 @@ def _collect(events, step_ticks, max_steps, mapping):
             while note > 84:
                 note -= 12
             converted.append([step, note, dur, 0, 0])
-        note_tracks[track] = converted
+        converted.sort(key=lambda entry: entry[0])
+        return converted
 
-    return drums, bass_entries, comp, programs, note_tracks
+    note_tracks = {}
+    for dest, entries in notes.items():
+        track = {13: "phrase", 14: "melody", 15: "melody2"}[dest]
+        note_tracks[track] = notes_to_entries(entries)
+
+    return (drums, bass_entries, comp, programs, note_tracks,
+            notes_to_entries(background))
 
 
 def _pattern(steps, length):
@@ -219,7 +229,7 @@ def _section_patterns(track, ranges, name, step_ticks, length, mapping,
     start, end, index = ranges[pick][0]
     section_map = mapping.get(pick, {})
     events = _section_events(track, start, end, index)
-    drums, bass, comp, programs, note_tracks = _collect(
+    drums, bass, comp, programs, note_tracks, background = _collect(
         events, step_ticks, length, section_map)
 
     result = {key: _pattern(steps, length) for key, steps in drums.items()}
@@ -229,6 +239,7 @@ def _section_patterns(track, ranges, name, step_ticks, length, mapping,
     result["comp"] = _pattern(comp, length)
     result["programs"] = programs
     result.update(note_tracks)
+    result["background"] = background
     return result
 
 
@@ -316,6 +327,21 @@ def convert_sty(path):
     for track in NOTE_TRACKS:
         style[track] = main.get(track, [])
 
+    def merge_background(target, data):
+        """Fold Chord 1/2 lines into a playable note track."""
+        bg = data.get("background") or []
+        if not bg:
+            return False
+        track = "phrase"
+        if target.get("phrase"):
+            track = "melody2" if not target.get("melody2") else "phrase"
+        merged = list(target.get(track) or []) + list(bg)
+        merged.sort(key=lambda entry: entry[0])
+        target[track] = merged
+        return True
+
+    merge_background(style, main)
+
     bsec = {}
     changed = False
     for lane in ("kick", "snare", "hat", "open", "crash", "comp"):
@@ -330,6 +356,8 @@ def convert_sty(path):
         if main_b.get(track) and main_b[track] != style[track]:
             bsec[track] = main_b[track]
             changed = True
+    if merge_background(bsec, main_b):
+        changed = True
     if changed:
         style["B"] = bsec
 
@@ -340,6 +368,7 @@ def convert_sty(path):
         sec["bass"] = source.get("bass", [])
         for track in NOTE_TRACKS:
             sec[track] = source.get(track, [])
+        merge_background(sec, source)
         if (any("x" in sec[lane] for lane in
                 ("kick", "snare", "hat", "open", "crash", "comp"))
                 or sec["bass"] or any(sec[track] for track in NOTE_TRACKS)):
