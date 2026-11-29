@@ -6,6 +6,8 @@ import time
 from core import (BLACK_PCS, CHORD_TYPES, KEY_LOW, NOTE_NAMES, SPLIT, STYLES,
                   TWO_KEY, VOICES, load_user_styles)
 from drumsets import DEFAULT_DRUM_SET
+from voices import (BUILTIN_CATEGORIES, CATEGORIES, CATEGORY_LABELS,
+                    DEFAULT_CATEGORY, category_label)
 
 NOTE_TRACKS = ("melody", "melody2", "phrase")
 
@@ -21,6 +23,7 @@ class Engine:
         self.melody_voice2 = "strings"
         self.voice_choices = []
         self.voice_labels = {}
+        self.voice_categories = dict(BUILTIN_CATEGORIES)
         self.refresh_voices()
         self.transpose = 0
         self.balance = 50
@@ -63,6 +66,31 @@ class Engine:
     def voice_label(self, voice):
         return self.voice_labels.get(voice, voice)
 
+    def voice_groups(self):
+        """Return ``[(category_label, [(key, label), ...]), ...]``."""
+        groups = []
+        for key, label in CATEGORIES:
+            items = [(voice, name) for voice, name in self.voice_choices
+                     if self.voice_categories.get(voice, DEFAULT_CATEGORY) == key]
+            if items:
+                groups.append((label, items))
+        # Any voice with a stale/unknown category still needs to be visible.
+        known = set(k for k, _ in CATEGORIES)
+        extra = [(voice, name) for voice, name in self.voice_choices
+                 if self.voice_categories.get(voice, DEFAULT_CATEGORY)
+                 not in known]
+        if extra:
+            groups.append((CATEGORY_LABELS[DEFAULT_CATEGORY], extra))
+        return groups
+
+    def grouped_choices(self):
+        """Flat ``(label, value)`` list with non-selectable category headers."""
+        items = []
+        for label, voices in self.voice_groups():
+            items.append((label, None))
+            items.extend((name, voice) for voice, name in voices)
+        return items
+
     def refresh_voices(self):
         plugins = []
         refresh = getattr(self.synth, "refresh_instruments", None)
@@ -76,6 +104,16 @@ class Engine:
         with self.lock:
             self.voice_choices = list(VOICES) + list(plugins)
             self.voice_labels = dict(self.voice_choices)
+            self.voice_categories = dict(BUILTIN_CATEGORIES)
+            category_fn = getattr(self.synth, "plugin_category", None)
+            for key, _label in plugins:
+                category = DEFAULT_CATEGORY
+                if category_fn is not None:
+                    try:
+                        category = category_fn(key)
+                    except Exception:
+                        pass
+                self.voice_categories[key] = category
             if self.melody_voice not in self.voice_labels:
                 self.melody_voice = "piano"
             if self.melody_voice2 not in self.voice_labels:

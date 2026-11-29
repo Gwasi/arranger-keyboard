@@ -23,6 +23,7 @@ from keybindings import (BINDABLE, action_for, load_bindings, save_bindings)
 from fontkit import UnicodeFonts
 from midi_input import MidiInput
 from style_editor import StyleEditor
+from voices import CATEGORIES, DEFAULT_CATEGORY, category_label
 from synth import Synth as SynthFallback
 from yamaha_style import convert_sty, supported_file
 
@@ -374,6 +375,8 @@ class App:
         self.plugin_search_focus = False
         self.plugin_scroll = 0
         self.plugin_hits = []
+        self.plugin_category_key = None
+        self.plugin_category_hits = []
         self.plugin_editor_open = False
         self.plugin_editor_key = None
         self.plugin_editor_label = ""
@@ -1394,7 +1397,11 @@ class App:
             except Exception:
                 pass
             return items
-        return list(self.engine.voice_choices)
+        items = []
+        for label, voices in self.engine.voice_groups():
+            items.append((None, label))
+            items.extend((voice, name) for voice, name in voices)
+        return items
 
     def _refresh_list_hits(self):
         self.list_hits = []
@@ -1431,6 +1438,8 @@ class App:
         self.list_scroll = 0
 
     def _choose_list(self, value):
+        if value is None:
+            return
         kind = self.list_overlay
         self._close_list()
         if kind == "style":
@@ -1589,6 +1598,7 @@ class App:
 
     def _close_plugin_manager(self):
         self.plugin_manager_open = False
+        self.plugin_category_key = None
         self.plugin_search_focus = False
         self.plugin_hits = []
         self.pending_preview_key = None
@@ -1890,25 +1900,45 @@ class App:
             self.plugin_hits.append((rect, edit, action, entry))
 
     def _plugin_toggle(self, key, added):
+        if not added:
+            self.plugin_category_key = key
+            self.plugin_search_focus = False
+            self._notify("Choose a voice category for this plugin.", 3.0)
+            return
         try:
-            if added:
-                self.synth.remove_instrument(key)
-            else:
-                self.synth.add_instrument(key)
+            self.synth.remove_instrument(key)
             self.engine.refresh_voices()
         except Exception as exc:
-            print("Plugin toggle failed for %s (%s)." % (key, exc))
-            self._notify("Could not change that plugin.", 3.0)
-        cleanup = getattr(self.synth, "cleanup_previews", None)
-        if cleanup is not None:
-            try:
-                cleanup()
-            except Exception:
-                pass
+            print("Plugin removal failed for %s (%s)." % (key, exc))
+            self._notify("Could not remove that plugin.", 3.0)
+        self._refresh_plugin_hits()
+        self._update_ui()
+
+    @staticmethod
+    def _plugin_category_box():
+        return pygame.Rect(380, 190, 480, 380)
+
+    def _choose_plugin_category(self, category):
+        key = self.plugin_category_key
+        self.plugin_category_key = None
+        if key is None:
+            return
+        try:
+            self.synth.add_instrument(key, category)
+            self.engine.refresh_voices()
+            self._notify("Added %s to %s." % (
+                self.engine.voice_label(key), category_label(category)), 3.0)
+        except Exception as exc:
+            print("Plugin add failed for %s (%s)." % (key, exc))
+            self._notify("Could not add that plugin.", 3.0)
         self._refresh_plugin_hits()
         self._update_ui()
 
     def _plugin_key(self, event):
+        if self.plugin_category_key is not None:
+            if event.key == pygame.K_ESCAPE:
+                self.plugin_category_key = None
+            return
         if event.key == pygame.K_ESCAPE:
             self._close_plugin_manager()
             return
@@ -1946,6 +1976,14 @@ class App:
         self._refresh_plugin_hits()
 
     def _plugin_mouse_down(self, pos):
+        if self.plugin_category_key is not None:
+            for rect, category in self.plugin_category_hits:
+                if rect.collidepoint(pos):
+                    self._choose_plugin_category(category)
+                    return
+            if not self._plugin_category_box().collidepoint(pos):
+                self.plugin_category_key = None
+            return
         if self._plugin_close_rect().collidepoint(pos):
             self._close_plugin_manager()
             return
@@ -2864,11 +2902,15 @@ class App:
             else:
                 current = ("builtin", self.engine.style_index)
         else:
-            current = self.engine.melody_voice
+            current = (self.engine.melody_voice2
+                       if self.list_overlay == "voice2"
+                       else self.engine.melody_voice)
         for rect, value, label in self.list_hits:
-            active = value == current
+            active = value is not None and value == current
             hover = rect.collidepoint(mouse)
-            if active:
+            if value is None:
+                fill, border = "#a3d420", "#3b6616"
+            elif active:
                 fill, border = "#173c0a", "#0c2405"
             elif hover:
                 fill, border = "#98c91d", "#2c5411"
@@ -2880,8 +2922,11 @@ class App:
                 pygame.draw.rect(sc, "#ccf032",
                                  (rect.x + 7, rect.y + 10, 3, rect.h - 20),
                                  border_radius=1)
-            color = "#ccf032" if active else "#0c2405"
-            size = 12 if kind == "style" else 11
+            if value is None:
+                color, size = "#2c5411", 9
+            else:
+                color = "#ccf032" if active else "#0c2405"
+                size = 12 if kind == "style" else 11
             shown = self._clip_text(label, size, rect.w - 28, True)
             self.text(shown, size, color, True,
                       (rect.x + 16, rect.y + (rect.h - 15) // 2))
@@ -2953,6 +2998,31 @@ class App:
                          border_radius=4)
         self.text("RESET DEFAULTS", 10, "#ffffff", True, center=reset.center)
 
+    def _draw_plugin_category(self, sc):
+        box = self._plugin_category_box()
+        overlay = pygame.Surface(sc.get_size(), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 150))
+        sc.blit(overlay, (0, 0))
+        pygame.draw.rect(sc, "#071820", box, border_radius=8)
+        pygame.draw.rect(sc, "#3fb6ff", box, 1, border_radius=8)
+        self.text("CHOOSE VOICE CATEGORY", 13, "#dff9ff", True,
+                  (box.x + 20, box.y + 16))
+        self.text("Where should this plugin appear in voice lists?", 9,
+                  "#6f9aaa", False, (box.x + 20, box.y + 38))
+        self.plugin_category_hits = []
+        for index, (key, label) in enumerate(CATEGORIES):
+            rect = pygame.Rect(box.x + 20, box.y + 62 + index * 30,
+                               box.w - 40, 26)
+            hover = rect.collidepoint(pygame.mouse.get_pos())
+            pygame.draw.rect(sc, "#17617f" if hover else "#0c2d3b", rect,
+                             border_radius=4)
+            pygame.draw.rect(sc, "#3fb6ff" if hover else "#2f657b", rect, 1,
+                             border_radius=4)
+            self.text(label, 10, "#dff9ff", True, (rect.x + 12, rect.y + 6))
+            self.plugin_category_hits.append((rect, key))
+        self.text("Esc or click outside to cancel", 9, "#5f8293", False,
+                  (box.x + 20, box.bottom - 24))
+
     def _draw_plugin_manager(self, sc):
         box = self._plugin_box()
         sc.blit(self.scrim, (0, 0))
@@ -3008,8 +3078,11 @@ class App:
             label = self._clip_text(entry["label"], 13, 345, True)
             self.text(label, 13, "#dff9ff" if added else "#b9e6ff",
                       True, (rect.x + 20, rect.y + 18))
-            self.text("ADDED" if added else "AVAILABLE", 8,
-                      "#3fb6ff" if added else "#5f8293", True,
+            status = "ADDED" if added else "AVAILABLE"
+            if added:
+                status += " \u00b7 " + category_label(
+                    entry.get("category", DEFAULT_CATEGORY))
+            self.text(status, 8, "#3fb6ff" if added else "#5f8293", True,
                       (rect.x + 380, rect.y + 22))
             edit_hover = edit.collidepoint(mouse)
             if added:
@@ -3052,6 +3125,9 @@ class App:
             self.text(self._clip_text(self.notice_msg, 10, 320, True),
                       10, "#ffb02e", True, (box.right - 20, box.bottom - 22),
                       right=True)
+
+        if self.plugin_category_key is not None:
+            self._draw_plugin_category(sc)
 
     def _draw_plugin_editor(self, sc):
         self._refresh_plugin_editor_values()
@@ -3190,6 +3266,10 @@ class App:
                                else 3)
             self.text("%d%%" % int(round(level * 100)), 8, "#2c5411", True,
                       (card.right - 6, card.y + 31), right=True)
+            cat = category_label(self.engine.voice_categories.get(
+                value_key, DEFAULT_CATEGORY))
+            self.text(cat[:11], 6, "#2c5411", True,
+                      (card.right - 18, card.y + 5), right=True)
             self.text("v", 8, "#2c5411", True,
                       (card.right - 10, card.y + 4))
             ui_key = self.state.get(value_key, "")

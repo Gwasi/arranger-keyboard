@@ -321,8 +321,14 @@ class Synth:
     def plugin_entries(self, query=""):
         return []
 
-    def add_instrument(self, key):
+    def add_instrument(self, key, category=None):
         return False
+
+    def plugin_category(self, key):
+        return "other"
+
+    def set_plugin_category(self, key, category):
+        pass
 
     def remove_instrument(self, key):
         return False

@@ -301,6 +301,12 @@ class BankSynth:
     def plugin_entries(self, query=""):
         return self._plugin_catalog.manager_entries(query)
 
+    def plugin_category(self, key):
+        return self._plugin_catalog.category(key)
+
+    def set_plugin_category(self, key, category):
+        self._plugin_catalog.set_category(key, category)
+
     def plugin_parameters(self, voice, preview=False):
         """Return the editable parameters of an added or previewed plugin.
 
@@ -354,8 +360,8 @@ class BankSynth:
             return None
         return read_parameter(unit, parameter_id)
 
-    def add_instrument(self, key):
-        added = self._plugin_catalog.add(key)
+    def add_instrument(self, key, category=None):
+        added = self._plugin_catalog.add(key, category)
         if added:
             with self._lock:
                 self._preview_keys.discard(key)

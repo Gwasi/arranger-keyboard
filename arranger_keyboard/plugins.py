@@ -6,6 +6,7 @@ from pathlib import Path
 import AVFoundation as av
 
 from vsthost import is_vst_key, scan_vst3, vst_path, vst_plugin_name
+from voices import DEFAULT_CATEGORY, valid_category
 
 PLUGIN_FILE = (Path.home() / "Library" / "Application Support"
                / "Arranger Keyboard" / "plugins.json")
@@ -16,26 +17,48 @@ class PluginCatalog:
         self._lock = threading.RLock()
         self._descriptions = {}
         self._labels = {}
-        self._added = self._load_added()
+        self._added, self._categories = self._load_added()
         self.discover()
 
     def _load_added(self):
+        added = set()
+        categories = {}
         try:
             data = json.loads(PLUGIN_FILE.read_text(encoding="utf-8"))
-            return {str(key) for key in data.get("added", [])
-                    if isinstance(key, str)}
+            for key in data.get("added", []):
+                if isinstance(key, str):
+                    added.add(key)
+            raw = data.get("categories") or {}
+            if isinstance(raw, dict):
+                for key, category in raw.items():
+                    if isinstance(key, str) and valid_category(category):
+                        categories[key] = category
         except FileNotFoundError:
-            return set()
+            pass
         except Exception as exc:
             print("Plugin preferences unavailable (%s)." % exc)
-            return set()
+        for key in added:
+            categories.setdefault(key, DEFAULT_CATEGORY)
+        return added, categories
 
     def _save_added(self):
         PLUGIN_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = PLUGIN_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"added": sorted(self._added)}, indent=2),
+        data = {"added": sorted(self._added), "categories": self._categories}
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True),
                        encoding="utf-8")
         os.replace(tmp, PLUGIN_FILE)
+
+    def category(self, key):
+        with self._lock:
+            return self._categories.get(key, DEFAULT_CATEGORY)
+
+    def set_category(self, key, category):
+        if not valid_category(category):
+            category = DEFAULT_CATEGORY
+        with self._lock:
+            self._categories[key] = category
+            self._save_added()
 
     def discover(self):
         descriptions = {}
@@ -90,7 +113,9 @@ class PluginCatalog:
                 if query and query not in label.lower() and query not in key:
                     continue
                 entries.append({"key": key, "label": label,
-                                "added": key in self._added})
+                                "added": key in self._added,
+                                "category": self._categories.get(
+                                    key, DEFAULT_CATEGORY)})
             return sorted(entries, key=lambda item: (
                 not item["added"], item["label"].lower()))
 
@@ -98,11 +123,13 @@ class PluginCatalog:
         with self._lock:
             return key in self._added and key in self._descriptions
 
-    def add(self, key):
+    def add(self, key, category=None):
         with self._lock:
             if key not in self._descriptions:
                 return False
             self._added.add(key)
+            self._categories[key] = (category if valid_category(category)
+                                     else DEFAULT_CATEGORY)
             self._save_added()
             return True
 
@@ -111,6 +138,7 @@ class PluginCatalog:
             if key not in self._added:
                 return False
             self._added.discard(key)
+            self._categories.pop(key, None)
             self._save_added()
             return True
 

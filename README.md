@@ -12,7 +12,7 @@ A macOS arranger-keyboard workstation built with Python, Pygame and Apple's Gene
 
 * **Arranger styles** with `INTRO`, `MAIN A`, `MAIN B`, `FILL` and `ENDING` sections. Switching A/B plays the fill first; `SYNC START` waits for a chord before starting.
 * **Chord detection**: two-key root + quality in the left-hand C2–D3 zone, or single-finger mode with a toggle on the LCD. Three or more held keys are read as a fingered chord. The LCD always shows the **C chord family** (transposing changes pitch, not the displayed chord letter).
-* **48-key keybed** (C2–B5). Left hand plays chords; the right hand plays two independent melody layers — **VOICE 1** and **VOICE 2** — at the same time. Each box on the LCD has its own voice selector and volume slider; VOICE 2 starts muted at 0%, so raise its slider to add the second layer. Plugin voices show a small **UI** button in their box. The `HARMONY` toggle sits next to the ACMP indicator in the chord card and adds a fifth above right-hand notes in both layers.
+* **48-key keybed** (C2–B5). Left hand plays chords; the right hand plays two independent melody layers — **VOICE 1** and **VOICE 2** — at the same time. Each box on the LCD has its own voice selector and volume slider; VOICE 2 starts muted at 0%, so raise its slider to add the second layer. Voices are organized into Yamaha-style categories (PIANO, ELECTRIC PIANO, ORGAN, GUITAR, BASS, STRINGS, BRASS, WIND, SYNTH / LEAD, OTHER); the current category is shown in the voice box and the selector groups voices under category headings. Plugin voices show a small **UI** button in their box. The `HARMONY` toggle sits next to the ACMP indicator in the chord card and adds a fifth above right-hand notes in both layers.
 * **Computer keyboard**: `Z–M` for the chord zone, `Q–P` for melody, `Space` to start/stop, `Esc` to quit. Use **KEY SETTINGS** in the top bar to assign your own keys to main volume up/down, ACMP, SYNC START, START/STOP, INTRO, MAIN A, MAIN B, FILL and ENDING. Click a control and press the key you want; bindings are saved in `~/Library/Application Support/Arranger Keyboard/key_bindings.json`.
 * **MIDI input** from external keyboards. CC values ≥64 trigger: `20` ending, `21` start, `22` sync, `24` fill, `25` main A, `26` main B.
 * **Mixer**: master volume, per-voice volumes (inside the VOICE 1 / VOICE 2 boxes), MELODY / COMP / PAD / BASS part levels, TEMPO and TRANSPOSE fields. Drag a voice slider or scroll over it to set the level; click an LCD value to type, and use knobs/fields with drag or wheel.
@@ -45,9 +45,9 @@ Open with **STYLE EDITOR** on the main screen. Every section (`INTRO`, `MAIN A`,
 Open **PLUGIN MANAGER** to browse installed macOS instruments:
 
 * Discovers **Audio Unit music devices** and **VST3 instruments**.
-* **ADD / REMOVE** plugins; added plugins appear in voice menus.
+* **ADD** a plugin and choose its **voice category** (PIANO, E. PIANO, ORGAN, GUITAR, BASS, STRINGS, BRASS, WIND, SYNTH / LEAD, OTHER). It then appears in that group in every voice selector, including the piano-roll editor. **REMOVE** detaches a plugin.
 * Type in the search field to filter the catalog by name or key; **PREVIEW / EDIT** opens a parameter editor for Audio Units, and **OPEN UI** opens a VST3 plugin's native window in its own helper process.
-* Plugin preferences are stored in `~/Library/Application Support/Arranger Keyboard/plugins.json`.
+* Plugin preferences and categories are stored in `~/Library/Application Support/Arranger Keyboard/plugins.json`.
 * The manager uses the catalog discovered at startup; it does not rescan while the app is running. Effects and MIDI processors are not exposed.
 
 ### Drum kits and licenses
@@ -86,6 +86,7 @@ The build bundles `assets/`, `arranger_keyboard/samples/` and `arranger_keyboard
 * `arranger_keyboard/yamaha_style.py` – Yamaha SFF1/SFF2 + CASM style importer
 * `arranger_keyboard/fontkit.py` – Unicode font fallback
 * `arranger_keyboard/keybindings.py` – custom control-key bindings
+* `arranger_keyboard/voices.py` – Yamaha-style voice categories
 * `arranger_keyboard/drumsets.py` – drum kit catalog and style presets
 * `arranger_keyboard/drumkits/` – bundled SF2 kits and license
 * `tools/make_drum_sf2.py` – regenerates the compact SF2 kits from the upstream SoundFonts

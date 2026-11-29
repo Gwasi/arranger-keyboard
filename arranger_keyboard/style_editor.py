@@ -585,7 +585,7 @@ class StyleEditor:
             anchor = self._drum_anchor or pygame.Rect(280, 24, 130, 28)
             layout = {"cols": 3, "rows": 14, "row_h": 24, "width": 780}
         else:
-            voices = [(label, key) for key, label in eng.voice_choices]
+            voices = eng.grouped_choices()
             if kind == "bass_voice":
                 voices = [("Bass", "bass")] + [v for v in voices if v[1] != "bass"]
             items = voices
@@ -1832,8 +1832,12 @@ class StyleEditor:
                 self._rr(sc, rect, CELL_HOVER, 5)
             current = value is not None and self.data.get(popup["kind"]) == value
             text = self.app._clip_text(label, 10, rect.w - 16, True)
-            self._label(sc, text, 10, "#3fb6ff" if current else TEXT,
-                        (rect.x + 8, rect.y + (row_h - 16) // 2))
+            if value is None:
+                self._label(sc, text, 9, "#5f8293",
+                            (rect.x + 8, rect.y + (row_h - 16) // 2), True)
+            else:
+                self._label(sc, text, 10, "#3fb6ff" if current else TEXT,
+                            (rect.x + 8, rect.y + (row_h - 16) // 2))
             popup["rects"].append((rect, value))
         if len(items) > page:
             self._label(sc, "scroll for more", 9, DIM,
