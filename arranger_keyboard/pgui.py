@@ -922,25 +922,27 @@ class App:
         d = self.dialog
         if d is None:
             return None
+        # Center the button pair horizontally in the dialog.
         if d["kind"] == "delete":
             box = pygame.Rect((APP_W - 440) // 2, (APP_H - 206) // 2,
                               440, 206)
+            cancel_x = box.centerx - 138
             return {
                 "box": box,
                 "input": None,
-                "cancel": pygame.Rect(box.right - 268, box.y + 142,
-                                      110, 36),
-                "confirm": pygame.Rect(box.right - 150, box.y + 142,
+                "cancel": pygame.Rect(cancel_x, box.y + 142, 110, 36),
+                "confirm": pygame.Rect(cancel_x + 126, box.y + 142,
                                        150, 36),
             }
         box = pygame.Rect((APP_W - 460) // 2, (APP_H - 232) // 2,
                           460, 232)
+        cancel_x = box.centerx - 138
         return {
             "box": box,
             "input": pygame.Rect(box.x + 28, box.y + 83,
                                  box.w - 76, 40),
-            "cancel": pygame.Rect(box.right - 268, box.y + 173, 110, 36),
-            "confirm": pygame.Rect(box.right - 150, box.y + 173, 150, 36),
+            "cancel": pygame.Rect(cancel_x, box.y + 173, 110, 36),
+            "confirm": pygame.Rect(cancel_x + 126, box.y + 173, 150, 36),
         }
 
     def _dialog_mouse_down(self, pos):
