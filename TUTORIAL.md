@@ -203,16 +203,68 @@ The WIND category includes soprano, alto, tenor and baritone saxophones plus any
 
 ---
 
-## 7. Yamaha style import
+## 7. Importing Yamaha styles
 
-In the main screen, open the STYLE list and click **IMPORT .STY**, or drag a `.sty`, `.prs`, `.sst` or `.bcs` file onto the window.
+The app can import Yamaha arranger styles and turn them into editable native styles.
 
-* SFF1/SFF2 markers become INTRO, MAIN A/B, FILL and ENDING sections.
-* CASM channel maps identify drums, bass, comp, phrase, melody and melody 2.
-* The Chord 1/2 parts are preserved as background melodies in MELODY 2 / PHRASE.
-* Imported styles are saved to the user style library and can be edited like built-ins.
+![Style list with IMPORT .STY](assets/docs/12-style-import-list.png)
 
-Re-import a style after an importer update to pick up new background melodies.
+### 7.1 Supported files
+
+* `.sty` — Yamaha style
+* `.prs` — Yamaha registration/style
+* `.sst` — Yamaha style
+* `.bcs` — Bach/arranger style
+
+Both **SFF1** and **SFF2** styles are supported. The importer needs `mido`, which is bundled with the app.
+
+### 7.2 How to import
+
+1. On the main screen, click the **STYLE** card to open the style list.
+2. Click **IMPORT .STY** at the top-left of the list. A native macOS file picker opens.
+3. Choose a style file and open it.
+   * You can also **drag a style file onto the app window** — it imports directly.
+4. The style is added to the user style library and selected automatically.
+
+### 7.3 What gets converted
+
+| Yamaha data | App destination |
+|---|---|
+| `Main A`, `Main B`, `Main C/D` | Main A / Main B sections |
+| `Fill In AA/BB/CC/DD/BA` | Fill section |
+| `Intro A/B/C`, `SInt` | Intro section |
+| `Ending A/B/C` | Ending section |
+| Rhythm channels | KICK / SNARE / RIM / HAT / OPEN HAT / CRASH lanes |
+| Bass channel | Bass piano roll |
+| Chord 1/2 channels | Comp rhythm **and** background melody notes |
+| Phrase / Melody / Melody 2 channels | PHRASE / MELODY / MELODY 2 piano-roll tracks |
+| CASM channel map | Routes each MIDI channel to the correct part |
+
+The importer deliberately keeps the pitched notes from Yamaha's Chord 1/2 parts as **background melodies**, folded into MELODY 2 or PHRASE instead of discarding them. Notes are written in the app's C-relative format so they follow the chord you play.
+
+### 7.4 Using an imported style
+
+Imported styles behave exactly like built-in styles:
+
+* They appear in the STYLE list and load immediately.
+* Click **STYLE EDITOR** to inspect and edit every section, drum lane and note track.
+
+![Imported style in the editor](assets/docs/13-imported-style-editor.png)
+
+* You can rename, save a copy, change kit, voices, volumes and per-note levels, then save back to the user style library.
+* They are stored in `~/Library/Application Support/Arranger Keyboard/user_styles.json`.
+
+### 7.5 Re-importing
+
+The saved style is a snapshot taken at import time. If the importer is improved later, already-imported styles do **not** change automatically. Re-import the original `.sty`/`.prs` file to pick up new features such as background melody extraction.
+
+If the original file is no longer available, the existing saved style keeps working — it just won't gain the newly extracted parts.
+
+### 7.6 Troubleshooting
+
+* **No melody tracks**: some styles have no CASM map or keep all pitched material on comp channels. The importer does its best with the available channel map; you can still add melody notes manually in the editor.
+* **File not accepted**: confirm the extension is one of the four supported types and that the file is a real Yamaha style file, not a ZIP with a renamed extension.
+* **Duplicate name**: the imported style is saved under its detected name; use RENAME in the style editor if you want a different one.
 
 ---
 
