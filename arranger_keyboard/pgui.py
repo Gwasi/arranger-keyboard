@@ -880,6 +880,10 @@ class App:
                 if room > 0:
                     self.edit_buffer += cleaned[:room]
             return
+        if (self.style_editor_open and self.style_editor.popup_search_focus
+                and self.style_editor.popup is not None):
+            self.style_editor._append_popup_text(text)
+            return
         if self.plugin_manager_open and self.plugin_search_focus:
             cleaned = self._append_typed_text(text)
             if cleaned:
@@ -3497,6 +3501,9 @@ class App:
                 input_rect = None
                 if self.dialog is not None:
                     input_rect = self._dialog_rects().get("input")
+                elif (self.style_editor_open and self.style_editor.popup_search_focus
+                      and self.style_editor.popup is not None):
+                    input_rect = self.style_editor.popup_search_rect
                 elif self.plugin_manager_open and self.plugin_search_focus:
                     input_rect = self._plugin_search_rect()
                 elif self.edit_param is not None:

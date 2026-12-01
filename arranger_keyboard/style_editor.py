@@ -134,6 +134,9 @@ class StyleEditor:
         self._drum_anchor = None
         self._drum_source_target = None
         self._drum_source_anchor = None
+        self.popup_search = ""
+        self.popup_search_focus = False
+        self.popup_search_rect = None
         self.paste_step = 0
         self.tool = "pencil"
         self.selected = []
@@ -169,6 +172,8 @@ class StyleEditor:
         self.clipboard = []
         self.drag = None
         self.popup = None
+        self.popup_search = ""
+        self.popup_search_focus = False
         self.confirm = None
         self.undo = []
         self.redo = []
@@ -571,6 +576,39 @@ class StyleEditor:
         self._changed()
         self._say("%s cleared. Ctrl+Z to undo." % SECTION_INFO[self.section][1])
 
+    def _filter_popup_items(self):
+        popup = self.popup
+        if popup is None or not popup.get("searchable"):
+            return
+        query = self.popup_search.strip().lower()
+        items = list(popup.get("all_items") or [])
+        if query and popup["kind"].endswith("_voice") and not popup.get("category"):
+            # At the category level, search across every instrument, not just
+            # the category names.
+            for label, voices in self.app.engine.voice_groups():
+                items.extend((name, voice) for voice, name in voices)
+        if query:
+            items = [(label, value) for label, value in items
+                     if query in str(label).lower()
+                     or query in str(value).lower()]
+        popup["items"] = items
+        popup["scroll"] = 0
+
+    def _set_popup_items(self, items, searchable=False, keep_search=False):
+        if not keep_search:
+            self.popup_search = ""
+        self.popup_search_focus = bool(searchable)
+        self.popup["all_items"] = list(items)
+        self.popup["searchable"] = bool(searchable)
+        self._filter_popup_items()
+
+    def _append_popup_text(self, text):
+        cleaned = "".join(ch for ch in str(text) if ch.isprintable())
+        if not cleaned:
+            return
+        self.popup_search += cleaned[:40]
+        self._filter_popup_items()
+
     def _voice_popup_items(self, kind, category):
         eng = self.app.engine
         if category is not None:
@@ -613,6 +651,12 @@ class StyleEditor:
         self.popup = {"kind": kind, "items": items, "scroll": 0,
                       "anchor": anchor, "rects": []}
         self.popup.update(layout)
+        if kind == "copy_from" or kind == "drum_kit":
+            self.popup_search_focus = False
+            self.popup["all_items"] = list(items)
+            self.popup["searchable"] = False
+        else:
+            self._set_popup_items(items, searchable=True)
 
     def _a_pick(self, value):
         popup = self.popup
@@ -631,14 +675,14 @@ class StyleEditor:
         if isinstance(value, tuple) and value:
             if value[0] == "voice_cat":
                 popup["category"] = value[1]
-                popup["items"] = self._voice_popup_items(
-                    popup["kind"], value[1])
-                popup["scroll"] = 0
+                self._set_popup_items(self._voice_popup_items(
+                    popup["kind"], value[1]), searchable=True)
                 return
             if value[0] == "voice_back":
                 popup["category"] = None
-                popup["items"] = self._voice_popup_items(popup["kind"], None)
-                popup["scroll"] = 0
+                self._set_popup_items(
+                    self._voice_popup_items(popup["kind"], None),
+                    searchable=True)
                 return
         self.popup = None
         kind = popup["kind"]
@@ -696,6 +740,7 @@ class StyleEditor:
         self.popup = {"kind": "drum_source", "items": items, "scroll": 0,
                       "anchor": anchor, "rects": [],
                       "cols": 1, "rows": 12, "row_h": 24, "width": 420}
+        self._set_popup_items(items, searchable=True)
 
     def _set_drum_source(self, kit_key):
         name = self._drum_source_target
@@ -885,13 +930,21 @@ class StyleEditor:
             if self.popup:
                 if self.popup.get("category") is not None:
                     self.popup["category"] = None
-                    self.popup["items"] = self._voice_popup_items(
-                        self.popup["kind"], None)
-                    self.popup["scroll"] = 0
+                    self._set_popup_items(
+                        self._voice_popup_items(self.popup["kind"], None),
+                        searchable=True)
                 else:
                     self.popup = None
             else:
                 self._a_close()
+            return
+        if self.popup is not None and self.popup_search_focus:
+            if e.key == pygame.K_BACKSPACE:
+                self.popup_search = self.popup_search[:-1]
+                self._filter_popup_items()
+            elif e.key == pygame.K_DELETE:
+                self.popup_search = ""
+                self._filter_popup_items()
             return
         if command and e.key == pygame.K_z:
             if mod & pygame.KMOD_SHIFT:
@@ -936,6 +989,10 @@ class StyleEditor:
                     return
             return
         if self.popup:
+            if (self.popup_search_rect is not None
+                    and self.popup_search_rect.collidepoint(pos)):
+                self.popup_search_focus = True
+                return
             for rect, value in self.popup["rects"]:
                 if rect.collidepoint(pos):
                     if value is not None:
@@ -1902,7 +1959,9 @@ class StyleEditor:
         visible = items[popup["scroll"]:popup["scroll"] + page]
         anchor = popup["anchor"]
         w = popup.get("width") or max(220, anchor.w)
-        h = rows * row_h + 8
+        searchable = bool(popup.get("searchable"))
+        header = 32 if searchable else 0
+        h = header + rows * row_h + 8
         x = max(8, min(1232 - w, anchor.x))
         y = anchor.bottom + 4
         if y + h > 764:
@@ -1911,12 +1970,32 @@ class StyleEditor:
         self._rr(sc, box, "#171a22", 8, "#3a4152")
         popup["rects"] = []
         mouse = pygame.mouse.get_pos()
+        if searchable:
+            field = pygame.Rect(box.x + 6, box.y + 5, w - 12, 23)
+            self.popup_search_rect = field
+            pygame.draw.rect(sc, "#0b2430", field, border_radius=5)
+            pygame.draw.rect(sc, "#3fb6ff" if self.popup_search_focus
+                             else "#2f657b", field, 1, border_radius=5)
+            if self.popup_search:
+                self._label(sc, self.popup_search, 10, "#dff9ff",
+                            (field.x + 8, field.y + 5))
+                sx = field.x + 8 + self.app.text(
+                    self.popup_search, 10, "#dff9ff").get_width() + 2
+            else:
+                self._label(sc, "Search...", 10, "#5f8293",
+                            (field.x + 8, field.y + 5))
+                sx = field.x + 16
+            if self.popup_search_focus and (pygame.time.get_ticks() // 450) % 2 == 0:
+                pygame.draw.line(sc, "#8be9ff", (sx, field.y + 4),
+                                 (sx, field.bottom - 4), 1)
+        else:
+            self.popup_search_rect = None
         col_w = max(1, (w - 8) // cols)
         for i, (label, value) in enumerate(visible):
             col = i // rows
             row = i % rows
             rect = pygame.Rect(box.x + 4 + col * col_w,
-                               box.y + 4 + row * row_h,
+                               box.y + header + 4 + row * row_h,
                                col_w - 4, row_h - 2)
             if rect.collidepoint(mouse):
                 self._rr(sc, rect, CELL_HOVER, 5)

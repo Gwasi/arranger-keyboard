@@ -25,7 +25,7 @@ Open with **STYLE EDITOR** on the main screen. Every section (`INTRO`, `MAIN A`,
 
 * **Drum step sequencer**: KICK, SNARE, RIM, HAT, OPEN HAT and CRASH lanes. Click/drag to paint, right-click to erase. Each lane has its own volume slider (drag, click, right-click to mute, mouse wheel to nudge).
 * **CHORD COMP** lane with selectable voice and note length.
-* **Piano roll** for four note tracks — **BASS**, **MELODY**, **MELODY 2**, **PHRASE** — each with its own instrument voice. Voice selection uses the same category → instrument submenu as the main screen. The roll covers C2 upward and scrolls with the mouse wheel (one octave) or Shift+wheel (one semitone).
+* **Piano roll** for four note tracks — **BASS**, **MELODY**, **MELODY 2**, **PHRASE** — each with its own instrument voice. Voice selection uses the same category → instrument submenu as the main screen, with a searchable field that finds instruments directly (e.g. type “sax”). The roll covers C2 upward and scrolls with the mouse wheel (one octave) or Shift+wheel (one semitone).
 * **Timeline** above the roll: click a step to set the paste anchor. A blue line and `PASTE @ n` label show where copied notes will begin.
 * **Tools**: `PENCIL` paints notes (drag a note edge to resize); `SELECT` click-selects notes, Shift/Cmd-click toggles and drag-marquee selects many notes. Drag a selection to move all selected notes in time and pitch. `COPY`, `PASTE` and `DEL` buttons plus `Cmd/Ctrl+C`, `Cmd/Ctrl+X` (cut), `Cmd/Ctrl+V`, `Delete`/`Backspace`.
 * **Left-side controls**: MELODY, MELODY 2 and PHRASE each have compact `−` / `+` buttons with a percentage readout (mouse wheel over them also adjusts). Levels are saved per style.
