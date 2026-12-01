@@ -19,8 +19,8 @@ import pygame
 
 from core import KEYMAP, STYLES, load_user_styles, save_user_styles
 from drumsets import (BASE_KITS, BASE_KIT_LABELS, DEFAULT_DRUM_SET,
-                      DRUM_SOURCE_NOTES, STYLE_DRUM_SETS, is_valid,
-                      label_for)
+                      DRUM_SOURCE_CATEGORIES, DRUM_SOURCE_NOTES,
+                      STYLE_DRUM_SETS, is_valid, label_for)
 from engine import NOTE_TRACKS
 from filedialog import open_audio_file
 from voices import category_label
@@ -582,15 +582,22 @@ class StyleEditor:
             return
         query = self.popup_search.strip().lower()
         items = list(popup.get("all_items") or [])
-        if query and popup["kind"].endswith("_voice") and not popup.get("category"):
-            # At the category level, search across every instrument, not just
-            # the category names.
-            for label, voices in self.app.engine.voice_groups():
-                items.extend((name, voice) for voice, name in voices)
+        if query and not popup.get("category"):
+            if popup["kind"].endswith("_voice"):
+                # Search across every instrument, not just category names.
+                for label, voices in self.app.engine.voice_groups():
+                    items.extend((name, voice) for voice, name in voices)
+            elif popup["kind"] == "drum_source":
+                # Search every kit piece, e.g. "909 snare" or "crash".
+                for key, label, _program, _desc in BASE_KITS:
+                    for piece, pname in DRUM_SOURCE_CATEGORIES:
+                        items.append(("%s \u00b7 %s" % (pname, label),
+                                      ("source_kit", key, piece)))
         if query:
+            words = query.split()
             items = [(label, value) for label, value in items
-                     if query in str(label).lower()
-                     or query in str(value).lower()]
+                     if all(word in (str(label).lower() + " "
+                                     + str(value).lower()) for word in words)]
         popup["items"] = items
         popup["scroll"] = 0
 
@@ -663,6 +670,17 @@ class StyleEditor:
         if popup is None:
             return
         if popup["kind"] == "drum_source":
+            if isinstance(value, tuple) and value:
+                if value[0] == "source_cat":
+                    popup["category"] = value[1]
+                    self._set_popup_items(
+                        self._drum_source_items(value[1]), searchable=True)
+                    return
+                if value[0] == "source_back":
+                    popup["category"] = None
+                    self._set_popup_items(
+                        self._drum_source_items(), searchable=True)
+                    return
             self.popup = None
             if isinstance(value, tuple) and value:
                 if value[0] == "source_reset":
@@ -670,7 +688,7 @@ class StyleEditor:
                 elif value[0] == "source_file":
                     self._a_pick_drum_file(self._drum_source_target)
                 elif value[0] == "source_kit":
-                    self._set_drum_source(value[1])
+                    self._set_drum_source(value[1], value[2])
             return
         if isinstance(value, tuple) and value:
             if value[0] == "voice_cat":
@@ -730,28 +748,40 @@ class StyleEditor:
             except Exception:
                 pass
 
+    def _drum_source_items(self, category=None):
+        if category is None:
+            items = [("USE KIT DEFAULT", ("source_reset",)),
+                     ("LOAD AUDIO FILE...", ("source_file",))]
+            items.extend((label, ("source_cat", piece))
+                         for piece, label in DRUM_SOURCE_CATEGORIES)
+            return items
+        items = [("< ALL SOUND CATEGORIES", ("source_back",))]
+        piece = category
+        for key, label, _program, _desc in BASE_KITS:
+            items.append(("%s  \u00b7  %s" % (label, piece.upper()),
+                          ("source_kit", key, piece)))
+        return items
+
     def _a_drum_source(self, name):
         self._drum_source_target = name
-        items = [("USE KIT DEFAULT", ("source_reset",)),
-                 ("LOAD AUDIO FILE...", ("source_file",))]
-        for key, label, _program, desc in BASE_KITS:
-            items.append((label + "  \u00b7  " + desc, ("source_kit", key)))
+        items = self._drum_source_items()
         anchor = self._drum_source_anchor or pygame.Rect(8, 162, 14, 12)
         self.popup = {"kind": "drum_source", "items": items, "scroll": 0,
                       "anchor": anchor, "rects": [],
-                      "cols": 1, "rows": 12, "row_h": 24, "width": 420}
+                      "cols": 1, "rows": 12, "row_h": 24, "width": 420,
+                      "category": None}
         self._set_popup_items(items, searchable=True)
 
-    def _set_drum_source(self, kit_key):
+    def _set_drum_source(self, kit_key, piece=None):
         name = self._drum_source_target
         if name is None:
             return
-        note = DRUM_SOURCE_NOTES.get(name, 36)
+        note = DRUM_SOURCE_NOTES.get(piece or name, 36)
         self._snapshot()
         self.data.setdefault("drum_sources", {})[name] = [kit_key, note]
         self.app.synth.set_user_drum_source(name, kit_key, note)
         self._changed()
-        self._say("%s from %s." % (name, label_for(kit_key)), 2.0)
+        self._say("%s from %s." % (piece or name, label_for(kit_key)), 2.0)
 
     def _reset_drum_source(self):
         name = self._drum_source_target
@@ -930,9 +960,12 @@ class StyleEditor:
             if self.popup:
                 if self.popup.get("category") is not None:
                     self.popup["category"] = None
-                    self._set_popup_items(
-                        self._voice_popup_items(self.popup["kind"], None),
-                        searchable=True)
+                    if self.popup["kind"] == "drum_source":
+                        items = self._drum_source_items()
+                    else:
+                        items = self._voice_popup_items(
+                            self.popup["kind"], None)
+                    self._set_popup_items(items, searchable=True)
                 else:
                     self.popup = None
             else:
@@ -2002,7 +2035,8 @@ class StyleEditor:
             current = value is not None and self.data.get(popup["kind"]) == value
             text = self.app._clip_text(label, 10, rect.w - 16, True)
             nav = isinstance(value, tuple) and value and value[0] in (
-                "voice_cat", "voice_back", "source_reset", "source_file")
+                "voice_cat", "voice_back", "source_reset", "source_file",
+                "source_cat", "source_back")
             if value is None or nav:
                 self._label(sc, text, 9, "#5f8293",
                             (rect.x + 8, rect.y + (row_h - 16) // 2), True)

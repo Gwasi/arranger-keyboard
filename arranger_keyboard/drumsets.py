@@ -17,6 +17,14 @@ DRUM_SOURCE_NOTES = {
     "clap": 39, "crash": 49, "tom1": 45, "tom2": 47, "tom3": 50,
 }
 
+# Sound categories shown in the per-piece picker
+DRUM_SOURCE_CATEGORIES = (
+    ("kick", "KICK"), ("snare", "SNARE"), ("rim", "RIM"),
+    ("hat", "HAT"), ("openhat", "OPEN HAT"), ("crash", "CRASH"),
+    ("clap", "CLAP"), ("tom1", "TOM 1"), ("tom2", "TOM 2"),
+    ("tom3", "TOM 3"),
+)
+
 # key, label, GM percussion program, short description
 BASE_KITS = [
     ("standard", "Standard Kit", 0,
