@@ -58,11 +58,23 @@ Chord input:
 * **INTRO**, **MAIN A**, **MAIN B**, **FILL**, **ENDING** — section controls. Switching A/B while playing triggers the fill first; ENDING stops after its bars.
 * **ALL NOTES OFF** — panic button.
 
-### 2.5 Computer keyboard and MIDI
+### 2.5 Computer keyboard
 
 * `Z–M` plays chord-zone notes; `Q–P` plays melody notes.
 * `Space` starts/stops (default binding); `Esc` quits. Use **KEY SETTINGS** to rebind START/STOP, ACMP, SYNC START, volume up/down and the section buttons.
-* MIDI CC values ≥64: `20` ending, `21` start, `22` sync, `24` fill, `25` main A, `26` main B.
+
+### 2.6 MIDI controller
+
+The app uses macOS CoreMIDI (through `pygame.midi`) and automatically connects to the **first available MIDI input**.
+
+* Connection status appears at the bottom of the window: `MIDI: none`, `MIDI: <device name>` with a green LED, or `MIDI: disconnected`.
+* The device list is rescanned every 2 seconds, so a keyboard or controller can be plugged in after the app has started.
+* **Note On / Note Off** from the controller are played with velocity; the split point and chord/melody zones are the same as for the computer keyboard.
+* **Sustain pedal (CC64)** behaves like the on-screen Sustain knob: value ≥64 holds notes, <64 releases them.
+* **CC120 / CC123** act as All Notes Off.
+* Transport CC values (value ≥64): `20` ending, `21` start, `22` sync, `24` fill, `25` main A, `26` main B.
+
+Only one input device is used at a time; the app does not provide MIDI output or MIDI thru.
 
 ---
 
