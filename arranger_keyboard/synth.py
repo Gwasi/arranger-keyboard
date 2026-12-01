@@ -459,7 +459,7 @@ class Synth:
         return idx
 
     def set_master(self, value):
-        self.master = float(value)
+        self.master = max(0.0, min(2.0, float(value)))
         for i in range(self.n):
             if self.vols[i] > 0:
                 pygame.mixer.Channel(i).set_volume(

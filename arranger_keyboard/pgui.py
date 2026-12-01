@@ -559,7 +559,7 @@ class App:
         self.synth.set_sustain(self.sustain_knob.value)
 
         self.tempo_ctl = NumericField("TEMPO", 50, 200, 110)
-        self.volume_ctl = NumericField("VOLUME", 0, 100, 60,
+        self.volume_ctl = NumericField("VOLUME", 0, 200, 60,
                                        fmt=lambda v: "%d%%" % v)
         self.transpose_ctl = NumericField("TRANSPOSE", -12, 12, 0,
                                           fmt=lambda v: "%+d" % v)
@@ -1077,7 +1077,7 @@ class App:
         self.sustain = bool(song.get("sustain", False))
         self.harmony = bool(song.get("harmony", False))
         try:
-            volume = max(0, min(100, int(song.get("volume", 60))))
+            volume = max(0, min(200, int(song.get("volume", 60))))
         except (TypeError, ValueError):
             volume = 60
         self.volume_ctl.set_value(volume)
@@ -1640,7 +1640,7 @@ class App:
 
     @staticmethod
     def _normalize_bass(bass):
-        """Bass entries as [pos, note, length, fade_in, fade_out].
+        """Bass/note entries as [pos, note, length, fade_in, fade_out, velocity].
 
         Notes are MIDI numbers written in C (C2 = 36 = chord root).  Old
         chord-relative offsets (0-23) become 36 + offset; "T" (third of the
@@ -1653,10 +1653,15 @@ class App:
             note = e[1]
             if isinstance(note, int) and note < 24:
                 note = 36 + note
+            try:
+                vel = max(0.0, min(2.0, float(e[5]))) if len(e) > 5 else 1.0
+            except (TypeError, ValueError):
+                vel = 1.0
             out.append([e[0], note,
                         e[2] if len(e) > 2 else 1,
                         e[3] if len(e) > 3 else 0,
-                        e[4] if len(e) > 4 else 0])
+                        e[4] if len(e) > 4 else 0,
+                        round(vel, 2)])
         return out
 
     def _style_to_editor_data(self, style):
@@ -2384,7 +2389,7 @@ class App:
             self.tempo_ctl.set_value(value)
             self.engine.set_tempo(value)
         elif key == "volume":
-            value = max(0, min(100, value))
+            value = max(0, min(200, value))
             self.volume_ctl.set_value(value)
             self._volume(value)
         elif key == "transpose":

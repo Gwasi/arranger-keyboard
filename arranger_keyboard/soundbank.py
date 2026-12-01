@@ -105,7 +105,15 @@ class BankSynth:
 
         self.engine = av.AVAudioEngine.alloc().init()
         self._mixer = self.engine.mainMixerNode()
-        self._mixer.setOutputVolume_(self.master)
+        self._mixer.setOutputVolume_(min(1.0, self.master))
+        # A gain stage after the effects allows >100% master volume; AVAudio
+        # mixer output volume itself is limited to 1.0.
+        self._master_gain = av.AVAudioUnitEQ.alloc().init()
+        self.engine.attachNode_(self._master_gain)
+        self.engine.connect_to_fromBus_toBus_format_(
+            self._master_gain, self._mixer, 0,
+            self._mixer.nextAvailableInputBus(), None)
+        self._master_gain.setGlobalGain_(0.0)
 
         self.reverb = 20.0
         self.chorus = 18.0
@@ -215,8 +223,7 @@ class BankSynth:
         self.engine.connect_to_fromBus_toBus_format_(
             self._chorus, self._reverb, 0, 0, None)
         self.engine.connect_to_fromBus_toBus_format_(
-            self._reverb, self._mixer, 0,
-            self._mixer.nextAvailableInputBus(), None)
+            self._reverb, self._master_gain, 0, 0, None)
         self._chorus.setDelayTime_(0.011)
         self._chorus.setFeedback_(6.0)
         self._chorus.setLowPassCutoff_(7000.0)
@@ -837,10 +844,15 @@ class BankSynth:
 
     # ------------------------------------------------------------------
     def set_master(self, value):
-        value = max(0.0, min(1.0, float(value)))
+        value = max(0.0, min(2.0, float(value)))
         self.master = value
         try:
-            self._mixer.setOutputVolume_(value)
+            self._mixer.setOutputVolume_(min(1.0, value))
+        except Exception:
+            pass
+        try:
+            self._master_gain.setGlobalGain_(
+                20.0 * math.log10(max(value, 0.0001)))
         except Exception:
             pass
         with self._lock:

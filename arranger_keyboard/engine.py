@@ -888,12 +888,19 @@ class Engine:
                 bdur = dur_steps * sp
                 # default to 0.05 if very short
                 bdur = max(0.05, bdur)
+                note_vel = self._note_velocity(bass_entry)
+                bass_vel = 0.5 * note_vel
                 if midi_note is not None:
-                    self._play_bass_midi(midi_note, bdur, fade_in, fade_out, vol_mult=self.bass_volume)
-                    self._mark_active("bass", self._bass_voice(), midi_note, 0.5, bdur)
+                    self._play_bass_midi(midi_note, bdur, fade_in, fade_out,
+                                         vel=bass_vel,
+                                         vol_mult=self.bass_volume)
+                    self._mark_active("bass", self._bass_voice(), midi_note,
+                                      bass_vel, bdur)
                 else:
-                    self._bass(self.chord, offset, bdur, vol_mult=self.bass_volume)
-                    self._mark_active("bass", self._bass_voice(), offset, 0.5, bdur)
+                    self._bass(self.chord, offset, bdur, vel=bass_vel,
+                               vol_mult=self.bass_volume)
+                    self._mark_active("bass", self._bass_voice(), offset,
+                                      bass_vel, bdur)
             if self._on(P.get("comp"), s):
                 voice = P.get("comp_voice", S["comp_voice"])
                 vel = P.get("comp_vel", S.get("comp_vel", 0.14))
@@ -923,10 +930,12 @@ class Engine:
                     note = entry[1]
                     if not isinstance(note, int):
                         continue
-                    self._play_note_track(note, ndur, voice, vel,
+                    note_vel = self._note_velocity(entry)
+                    play_vel = vel * note_vel
+                    self._play_note_track(note, ndur, voice, play_vel,
                                           vol_mult=(self.comp_volume
                                                     * self.note_vols[track]))
-                    self._mark_active(track, voice, note, vel, ndur)
+                    self._mark_active(track, voice, note, play_vel, ndur)
             for pos, degree, dur in P.get("piano_notes", ()):
                 if pos == s:
                     voice = P.get("note_voice", S.get("note_voice", "piano"))
@@ -995,6 +1004,15 @@ class Engine:
             if out_vel > 0.0:
                 self.synth.play(
                     self._bass_voice(), midi, max(0.05, dur), out_vel)
+
+    @staticmethod
+    def _note_velocity(entry):
+        if len(entry) < 6:
+            return 1.0
+        try:
+            return max(0.0, min(2.0, float(entry[5])))
+        except (TypeError, ValueError):
+            return 1.0
 
     def _play_note_track(self, midi_note, dur, voice="piano", vel=0.22,
                          vol_mult=1.0):

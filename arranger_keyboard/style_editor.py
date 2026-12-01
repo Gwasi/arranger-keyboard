@@ -281,7 +281,15 @@ class StyleEditor:
             for e in sec.get("bass") or []:
                 if not isinstance(e, (list, tuple)) or len(e) < 2:
                     continue
-                entry = list(e) + [1, 0, 0][len(e) - 2:] if len(e) < 5 else list(e[:5])
+                entry = [e[0], e[1],
+                         e[2] if len(e) > 2 else 1,
+                         e[3] if len(e) > 3 else 0,
+                         e[4] if len(e) > 4 else 0]
+                try:
+                    vel = max(0.0, min(2.0, float(e[5]))) if len(e) > 5 else 1.0
+                except (TypeError, ValueError):
+                    vel = 1.0
+                entry.append(round(vel, 2))
                 bass.append(entry)
             sec["bass"] = bass
             for track in NOTE_TRACKS:
@@ -292,10 +300,15 @@ class StyleEditor:
                     note = e[1]
                     if not isinstance(note, int):
                         continue
+                    try:
+                        vel = max(0.0, min(2.0, float(e[5]))) if len(e) > 5 else 1.0
+                    except (TypeError, ValueError):
+                        vel = 1.0
                     notes.append(list(e[:2]) + [
                         e[2] if len(e) > 2 else 1,
                         e[3] if len(e) > 3 else 0,
                         e[4] if len(e) > 4 else 0,
+                        round(vel, 2),
                     ])
                 sec[track] = notes
 
@@ -823,6 +836,21 @@ class StyleEditor:
         eng = self.app.engine
         for track in NOTE_TRACKS:
             eng.set_note_track_volume(track, self._note_vol(track))
+
+    @staticmethod
+    def _note_velocity(entry):
+        if len(entry) < 6:
+            return 1.0
+        try:
+            return max(0.0, min(2.0, float(entry[5])))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _adjust_note_velocity(self, entry, delta):
+        self._snapshot()
+        entry[5] = round(max(0.0, min(2.0,
+                                      self._note_velocity(entry) + delta)), 2)
+        self._changed()
 
     def _a_note_vol_step(self, arg):
         track, delta = arg
@@ -1415,6 +1443,11 @@ class StyleEditor:
                         self._changed()
                     return
             if self.bass_rect and self.bass_rect.collidepoint(pos):
+                hit = self._entry_at(pos)
+                if hit is not None:
+                    entry, _zone = hit
+                    self._adjust_note_velocity(entry, 0.05 * direction)
+                    return
                 step = 12 if not (pygame.key.get_mods() & pygame.KMOD_SHIFT) else 1
                 new_base = max(ROLL_BASE_MIN,
                                min(self.roll_max_base,
@@ -1953,6 +1986,11 @@ class StyleEditor:
 
         if hover_step is not None:
             tip = "%s  step %d" % (note_name(hover_midi), hover_step + 1)
+            hit = self._entry_at(mouse)
+            if hit is not None:
+                entry, _zone = hit
+                tip += "  \u00b7  vol %d%%" % int(
+                    round(self._note_velocity(entry) * 100))
             tw = self.app.text(tip, 9, "#ffffff", True).get_width() + 12
             tx = min(1232 - tw, max(8, mouse[0] + 12))
             ty = max(8, mouse[1] - 22)
@@ -1971,8 +2009,8 @@ class StyleEditor:
                             "for this section until you add steps.",
                         11, MUTED, (24, y + 20), bold=False)
         else:
-            self._label(sc, "SELECT tool: drag box / click notes, Cmd+C/V copy-paste - "
-                            "click timeline to set paste step - PENCIL paints",
+            self._label(sc, "Wheel over note: volume - SELECT: marquee/move/copy - "
+                            "PENCIL paints - click timeline for paste step",
                         11, MUTED, (24, y + 20), bold=False)
         self._label(sc, "1-5 sections  -  Space play  -  Cmd/Ctrl+Z undo  "
                         "-  Cmd/Ctrl+S save",
