@@ -362,6 +362,12 @@ class Engine:
                 samples(self.style.get("drum_samples") or {})
             except Exception:
                 pass
+        sources = getattr(self.synth, "set_drum_sources", None)
+        if sources is not None:
+            try:
+                sources(self.style.get("drum_sources") or {})
+            except Exception:
+                pass
 
     def _preload_voices(self):
         """Start plugin instruments a style uses before they are needed."""

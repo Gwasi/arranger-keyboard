@@ -88,6 +88,7 @@ class Synth:
         self.sustain = 0.0
         self.drum_set = "standard"
         self.user_drum_samples = {}
+        self.user_drum_sources = {}
 
     # ------------------------------------------------------------------
     def _store(self, key, sound):
@@ -431,6 +432,12 @@ class Synth:
     def set_drum_samples(self, mapping):
         """Custom samples need AVAudioPlayerNode; ignored by the fallback."""
         self.user_drum_samples = dict(mapping or {})
+
+    def set_drum_sources(self, mapping):
+        self.user_drum_sources = dict(mapping or {})
+
+    def set_user_drum_source(self, name, kit_key, note=None):
+        self.user_drum_sources[name] = (kit_key, note)
 
     def load_user_drum(self, name, path):
         self.user_drum_samples[name] = path

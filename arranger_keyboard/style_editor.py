@@ -19,7 +19,8 @@ import pygame
 
 from core import KEYMAP, STYLES, load_user_styles, save_user_styles
 from drumsets import (BASE_KITS, BASE_KIT_LABELS, DEFAULT_DRUM_SET,
-                      STYLE_DRUM_SETS, is_valid, label_for)
+                      DRUM_SOURCE_NOTES, STYLE_DRUM_SETS, is_valid,
+                      label_for)
 from engine import NOTE_TRACKS
 from filedialog import open_audio_file
 from voices import category_label
@@ -131,6 +132,8 @@ class StyleEditor:
         self.zoom_out_rect = None
         self.timeline_rect = None
         self._drum_anchor = None
+        self._drum_source_target = None
+        self._drum_source_anchor = None
         self.paste_step = 0
         self.tool = "pencil"
         self.selected = []
@@ -245,6 +248,9 @@ class StyleEditor:
         samples = d.setdefault("drum_samples", {})
         if not isinstance(samples, dict):
             d["drum_samples"] = {}
+        sources = d.setdefault("drum_sources", {})
+        if not isinstance(sources, dict):
+            d["drum_sources"] = {}
         nvols = d.setdefault("note_vols", {})
         for track in NOTE_TRACKS:
             try:
@@ -612,6 +618,16 @@ class StyleEditor:
         popup = self.popup
         if popup is None:
             return
+        if popup["kind"] == "drum_source":
+            self.popup = None
+            if isinstance(value, tuple) and value:
+                if value[0] == "source_reset":
+                    self._reset_drum_source()
+                elif value[0] == "source_file":
+                    self._a_pick_drum_file(self._drum_source_target)
+                elif value[0] == "source_kit":
+                    self._set_drum_source(value[1])
+            return
         if isinstance(value, tuple) and value:
             if value[0] == "voice_cat":
                 popup["category"] = value[1]
@@ -663,6 +679,45 @@ class StyleEditor:
                 samples(self.data.get("drum_samples") or {})
             except Exception:
                 pass
+        sources = getattr(self.app.synth, "set_drum_sources", None)
+        if sources is not None:
+            try:
+                sources(self.data.get("drum_sources") or {})
+            except Exception:
+                pass
+
+    def _a_drum_source(self, name):
+        self._drum_source_target = name
+        items = [("USE KIT DEFAULT", ("source_reset",)),
+                 ("LOAD AUDIO FILE...", ("source_file",))]
+        for key, label, _program, desc in BASE_KITS:
+            items.append((label + "  \u00b7  " + desc, ("source_kit", key)))
+        anchor = self._drum_source_anchor or pygame.Rect(8, 162, 14, 12)
+        self.popup = {"kind": "drum_source", "items": items, "scroll": 0,
+                      "anchor": anchor, "rects": [],
+                      "cols": 1, "rows": 12, "row_h": 24, "width": 420}
+
+    def _set_drum_source(self, kit_key):
+        name = self._drum_source_target
+        if name is None:
+            return
+        note = DRUM_SOURCE_NOTES.get(name, 36)
+        self._snapshot()
+        self.data.setdefault("drum_sources", {})[name] = [kit_key, note]
+        self.app.synth.set_user_drum_source(name, kit_key, note)
+        self._changed()
+        self._say("%s from %s." % (name, label_for(kit_key)), 2.0)
+
+    def _reset_drum_source(self):
+        name = self._drum_source_target
+        if name is None:
+            return
+        self._snapshot()
+        self.data.get("drum_samples", {}).pop(name, None)
+        self.data.get("drum_sources", {}).pop(name, None)
+        self.app.synth.clear_user_drum(name)
+        self._changed()
+        self._say("%s: kit sound restored." % name, 2.0)
 
     def _a_pick_drum_file(self, name):
         path = open_audio_file("Choose %s sample" % str(name).upper())
@@ -678,10 +733,13 @@ class StyleEditor:
         self._say("%s: %s" % (name, os.path.basename(path)), 2.5)
 
     def _a_clear_drum_file(self, name):
-        if name not in (self.data.get("drum_samples") or {}):
+        samples = self.data.get("drum_samples") or {}
+        sources = self.data.get("drum_sources") or {}
+        if name not in samples and name not in sources:
             return
         self._snapshot()
-        self.data["drum_samples"].pop(name, None)
+        samples.pop(name, None)
+        sources.pop(name, None)
         self.app.synth.clear_user_drum(name)
         self._changed()
         self._say("%s: back to kit sound." % name, 2.0)
@@ -1516,6 +1574,7 @@ class StyleEditor:
             self.drum_rects.append((dk, rect))
             vol = self._drum_vol(dk)
             icon = pygame.Rect(8, y + (DRUM_H - 12) // 2, 14, 12)
+            self._drum_source_anchor = icon
             custom = name in samples
             hover_file = icon.collidepoint(mouse)
             fill = "#3fb6ff" if custom else (
@@ -1527,7 +1586,7 @@ class StyleEditor:
                                         icon.w - 2, 3), border_radius=1)
             if custom:
                 pygame.draw.circle(sc, "#06121c", icon.center, 2)
-            self.hits.append((icon, "pick_drum_file", name))
+            self.hits.append((icon, "drum_source", name))
             self.drum_file_rects.append((icon, name))
             pygame.draw.circle(sc, color if vol > 0 else DIM,
                                (28, y + DRUM_H // 2), 4)
@@ -1864,7 +1923,7 @@ class StyleEditor:
             current = value is not None and self.data.get(popup["kind"]) == value
             text = self.app._clip_text(label, 10, rect.w - 16, True)
             nav = isinstance(value, tuple) and value and value[0] in (
-                "voice_cat", "voice_back")
+                "voice_cat", "voice_back", "source_reset", "source_file")
             if value is None or nav:
                 self._label(sc, text, 9, "#5f8293",
                             (rect.x + 8, rect.y + (row_h - 16) // 2), True)

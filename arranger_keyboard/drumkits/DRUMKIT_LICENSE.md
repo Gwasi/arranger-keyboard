@@ -7,9 +7,9 @@ were copied; the original 140 MB bank is not redistributed.
 FluidR3 (original version) by Frank Wen
 Copyright (c) 2000-2002, 2008 Frank Wen <getfrank@gmail.com>
 
-Alongside the original eight GM kits, this directory contains FluidR3's
-variation presets Standard 1, Room 1, Power 1, Jazz 1 and Brush 1. These are
-used by the matching style presets (pop, indie, rock, R&B and acoustic).
+Alongside the original GM kits, this directory contains FluidR3's variation
+presets Standard 1/2, Room 1/2, Power 1/2, Jazz 1 and Brush 1. These are used
+by the matching style presets (pop, indie, rock, R&B and acoustic).
 
 FluidR3 is released under the MIT license:
 
@@ -41,9 +41,11 @@ Winfried Hubbe, Dylan, Tim, Gort and Uros Katic.
 S. Christian Collins (downloaded from the official GitHub mirror
 `mrbumpy409/GeneralUser-GS`).
 
-`analog909.sf2` and `dance.sf2` are compact extracts from **ChaosBank** by
-rKhive, released under **CC0 1.0** (no attribution required). They replace the
-GeneralUser GS 808/909 and Dance kits, whose samples clipped in the app.
+`analog909.sf2`, `dance.sf2` and the `sc88*.sf2` kits are compact extracts from
+**ChaosBank** by rKhive, released under **CC0 1.0** (no attribution required).
+They replace the GeneralUser GS 808/909 and Dance kits, whose samples clipped
+in the app. `guroom.sf2` and `guelectronic.sf2` are additional GeneralUser GS
+extracts.
 
 GeneralUser GS License v2.0 permits unrestricted use for private or commercial
 music creation, use in software projects, modification and redistribution. The

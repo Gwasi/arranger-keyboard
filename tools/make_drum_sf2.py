@@ -20,6 +20,9 @@ OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 KITS_FLUID = {
     0: ("standard.sf2", "Standard"),
     1: ("standard1.sf2", "Standard 1"),
+    2: ("standard2f.sf2", "Standard 2"),
+    10: ("room2.sf2", "Room 2"),
+    18: ("power2.sf2", "Power 2"),
     8: ("room.sf2", "Room"),
     9: ("room1.sf2", "Room 1"),
     16: ("power.sf2", "Power"),
@@ -36,6 +39,8 @@ KITS_FLUID = {
 # GeneralUser GS supplies SFX and the CM-64 retro kit.  Its 808/909 and
 # Dance kits were removed because their samples clipped in the app.
 KITS_GU = {
+    8: ("guroom.sf2", "Room Kit (GU)"),
+    24: ("guelectronic.sf2", "Electronic Kit (GU)"),
     56: ("sfx.sf2", "SFX"),
     127: ("cm64.sf2", "CM-64/32L"),
 }
@@ -43,8 +48,13 @@ KITS_GU = {
 # ChaosBank (CC0) supplies clean electronic kits: TR-909 for hip-hop/trap and
 # the SC-88P electronic kit for dance/EDM.
 KITS_CHAOS = {
+    0: ("sc88std.sf2", "SC-88 Standard"),
+    8: ("sc88room.sf2", "SC-88 Room"),
+    16: ("sc88power.sf2", "SC-88 Power"),
     24: ("dance.sf2", "Drum [Elec]"),
     30: ("analog909.sf2", "Drum [TR909]"),
+    32: ("sc88jazz.sf2", "SC-88 Jazz"),
+    40: ("sc88brush.sf2", "SC-88 Brush"),
 }
 
 EOP_GEN = struct.pack("<HH", 0, 0)

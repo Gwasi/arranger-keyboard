@@ -10,7 +10,8 @@ from Foundation import NSURL
 
 from auparams import ParameterCatalog, read_parameter, write_parameter
 from core import drumkit_path, sample_path
-from drumsets import BASE_KITS, DEFAULT_DRUM_SET, SF2_FILES, resolve_set
+from drumsets import (BASE_KITS, DEFAULT_DRUM_SET, DRUM_SOURCE_NOTES,
+                      SF2_FILES, resolve_set)
 from plugins import PluginCatalog
 from vsthost import VstInstrument, is_vst_key, vst_path, vst_plugin_name
 
@@ -181,6 +182,7 @@ class BankSynth:
         self._sample_drums = {}
         self._user_sample_drums = {}
         self._user_sample_paths = {}
+        self._user_drum_sources = {}
         for drum_name, (filename, gain) in SAMPLE_DRUMS.items():
             entry = self._load_sample_drum(filename, gain, out_node)
             if entry is not None:
@@ -715,6 +717,15 @@ class BankSynth:
             return None
 
     def play_drum(self, name, vel=1.0, open_=False):
+        part = "openhat" if open_ else name
+        source = self._user_drum_sources.get(name)
+        if source is not None:
+            kit_key, note = source
+            sampler = self._drum_samplers.get(kit_key)
+            if sampler is not None:
+                with self._lock:
+                    self._start(sampler, note, vel, DRUM_CH)
+                return
         sample = self._user_sample_drums.get(name) or self._sample_drums.get(name)
         if sample is not None:
             v = max(0.0, min(1.0, float(vel)))
@@ -732,7 +743,6 @@ class BankSynth:
                     sample["buffer"], None,
                     av.AVAudioPlayerNodeBufferInterrupts, None)
             return
-        part = "openhat" if open_ else name
         note = DRUM_NOTES.get(part)
         if note is None:
             return
@@ -774,10 +784,40 @@ class BankSynth:
             self._user_sample_paths[name] = path
         return True
 
+    def set_user_drum_source(self, name, kit_key, note=None):
+        if kit_key not in self._drum_samplers:
+            return False
+        if note is None:
+            note = DRUM_SOURCE_NOTES.get(name, 36)
+        with self._lock:
+            old = self._user_sample_drums.pop(name, None)
+            self._user_sample_paths.pop(name, None)
+            self._user_drum_sources[name] = (kit_key, int(note))
+        self._stop_sample(old)
+        return True
+
+    def set_drum_sources(self, mapping):
+        mapping = mapping or {}
+        for name in list(self._user_drum_sources):
+            if name not in mapping:
+                self._user_drum_sources.pop(name, None)
+        for name, value in mapping.items():
+            if not isinstance(value, (list, tuple)) or len(value) != 2:
+                continue
+            kit_key, note = value
+            if kit_key not in self._drum_samplers:
+                continue
+            try:
+                note = int(note)
+            except (TypeError, ValueError):
+                note = DRUM_SOURCE_NOTES.get(name, 36)
+            self._user_drum_sources[name] = (kit_key, note)
+
     def clear_user_drum(self, name):
         with self._lock:
             old = self._user_sample_drums.pop(name, None)
             self._user_sample_paths.pop(name, None)
+            self._user_drum_sources.pop(name, None)
         self._stop_sample(old)
 
     def set_drum_samples(self, mapping):

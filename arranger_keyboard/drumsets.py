@@ -11,22 +11,38 @@ recognisable drum sound while keeping everything inside the built-in bank.
 DRUM_PARTS = ("kick", "snare", "rim", "hat", "openhat", "crash",
               "clap", "tom1", "tom2", "tom3")
 
+# GM percussion notes used when borrowing a single piece from another kit.
+DRUM_SOURCE_NOTES = {
+    "kick": 36, "snare": 38, "rim": 37, "hat": 42, "openhat": 46,
+    "clap": 39, "crash": 49, "tom1": 45, "tom2": 47, "tom3": 50,
+}
+
 # key, label, GM percussion program, short description
 BASE_KITS = [
     ("standard", "Standard Kit", 0,
      "Pop, rock, country, worship"),
     ("standard1", "Standard 1", 0,
      "Pop, worship, country, function bands"),
+    ("standard2", "Standard 2", 0,
+     "Pop, light rock, worship"),
     ("room", "Room Kit", 8,
      "Indie, folk, lo-fi, singer-songwriter"),
     ("room1", "Room 1", 8,
      "Indie rock, indie pop, bedroom worship"),
+    ("room2", "Room 2", 8,
+     "Indie, alternative, softer worship"),
+    ("guroom", "Room Kit (GU)", 8,
+     "GeneralUser GS room kit — indie, acoustic"),
     ("power", "Power Kit", 16,
      "Arena rock, punk, metal"),
     ("power1", "Power 1", 16,
      "Hair metal, grunge, pop-punk, emo"),
+    ("power2", "Power 2", 16,
+     "Hard rock, punk, modern worship"),
     ("electronic", "Electronic Kit", 24,
      "Synth, techno, retro electronic"),
+    ("guelectronic", "Electronic Kit (GU)", 24,
+     "GeneralUser GS electronic kit — synth, EDM"),
     ("dance", "Dance Kit", 24,
      "EDM, dance-pop, Eurodance, K-pop"),
     ("analog", "Analog 808", 25,
@@ -47,6 +63,16 @@ BASE_KITS = [
      "Ambient, experimental, cinematic"),
     ("cm64", "CM-64 Kit", 0,
      "Retro, hyperpop, digicore, chiptune"),
+    ("sc88std", "SC-88 Standard", 0,
+     "ChaosBank workstation kit — pop, rock, worship"),
+    ("sc88room", "SC-88 Room", 8,
+     "ChaosBank room kit — indie, acoustic"),
+    ("sc88power", "SC-88 Power", 16,
+     "ChaosBank power kit — rock, metal"),
+    ("sc88jazz", "SC-88 Jazz", 32,
+     "ChaosBank jazz kit — swing, R&B, gospel"),
+    ("sc88brush", "SC-88 Brush", 40,
+     "ChaosBank brush kit — folk, ballads, lo-fi"),
 ]
 
 BASE_KIT_INFO = {key: {"label": label, "program": program, "desc": desc}
@@ -61,11 +87,16 @@ DEFAULT_DRUM_SET = "standard"
 SF2_FILES = {
     "standard": "standard.sf2",
     "standard1": "standard1.sf2",
+    "standard2": "standard2f.sf2",
     "room": "room.sf2",
     "room1": "room1.sf2",
+    "room2": "room2.sf2",
+    "guroom": "guroom.sf2",
     "power": "power.sf2",
     "power1": "power1.sf2",
+    "power2": "power2.sf2",
     "electronic": "electronic.sf2",
+    "guelectronic": "guelectronic.sf2",
     "dance": "dance.sf2",
     "analog": "analog808.sf2",
     "analog909": "analog909.sf2",
@@ -76,13 +107,18 @@ SF2_FILES = {
     "orchestra": "orchestra.sf2",
     "sfx": "sfx.sf2",
     "cm64": "cm64.sf2",
+    "sc88std": "sc88std.sf2",
+    "sc88room": "sc88room.sf2",
+    "sc88power": "sc88power.sf2",
+    "sc88jazz": "sc88jazz.sf2",
+    "sc88brush": "sc88brush.sf2",
 }
 
 # key, label, base kit, per-part overrides
 STYLE_DRUM_SETS = [
     # ---- pop / rock / hip-hop / electronic -------------------------
     ("synth-pop", "Synth-pop", "dance", {}),
-    ("new-wave", "New wave", "standard1",
+    ("new-wave", "New wave", "standard2",
      {"hat": "electronic", "openhat": "electronic"}),
     ("hair-metal", "Hair metal", "power1", {}),
     ("arena-rock", "Arena rock", "power", {}),
@@ -91,8 +127,8 @@ STYLE_DRUM_SETS = [
     ("quiet-storm-rnb", "Quiet storm R&B", "jazz1",
      {"snare": "brush1"}),
     ("grunge", "Grunge", "power1", {}),
-    ("alternative-rock", "Alternative rock", "power1",
-     {"snare": "standard1"}),
+    ("alternative-rock", "Alternative rock", "power2",
+     {"snare": "standard2"}),
     ("britpop", "Britpop", "standard1", {}),
     ("pop-punk", "Pop-punk", "power1", {}),
     ("contemporary-rnb", "Contemporary R&B", "analog909",
@@ -113,7 +149,7 @@ STYLE_DRUM_SETS = [
      {"hat": "electronic", "openhat": "electronic"}),
     ("melodic-rap", "Melodic rap", "analog909",
      {"hat": "electronic"}),
-    ("indie-pop", "Indie pop", "room1", {"hat": "electronic"}),
+    ("indie-pop", "Indie pop", "sc88room", {"hat": "electronic"}),
     ("alt-rnb", "Alt-R&B", "analog909",
      {"snare": "jazz", "hat": "electronic"}),
     ("reggaeton", "Reggaeton", "analog909", {"hat": "electronic"}),
@@ -132,9 +168,9 @@ STYLE_DRUM_SETS = [
     ("zoomergaze", "Zoomergaze", "power1", {"snare": "room1"}),
 
     # ---- worship / gospel / acoustic -------------------------------
-    ("acoustic-folk-praise", "Acoustic folk-praise", "brush1",
+    ("acoustic-folk-praise", "Acoustic folk-praise", "sc88brush",
      {"kick": "room1"}),
-    ("80s-ccm-pop", "80s CCM pop", "standard1",
+    ("80s-ccm-pop", "80s CCM pop", "guelectronic",
      {"snare": "electronic"}),
     ("soft-rock", "Soft rock", "standard1", {"snare": "room"}),
     ("choral-arrangements", "Choral arrangements", "orchestra", {}),
@@ -149,7 +185,7 @@ STYLE_DRUM_SETS = [
      {"crash": "sfx"}),
     ("arena-pop-worship", "Arena pop worship", "power",
      {"kick": "dance"}),
-    ("contemporary-urban-gospel", "Contemporary urban gospel", "jazz1",
+    ("contemporary-urban-gospel", "Contemporary urban gospel", "sc88jazz",
      {"snare": "analog909"}),
     ("collective-gospel-worship", "Collective gospel-worship", "jazz1",
      {"snare": "standard1"}),
