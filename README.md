@@ -6,6 +6,8 @@ A macOS arranger-keyboard workstation built with Python, Pygame and Apple's Gene
 
 ![Style editor with piano roll](assets/screenshot-editor.png)
 
+**New here?** Read the [complete tutorial with screenshots](TUTORIAL.md).
+
 ## Features
 
 ### Playing live
@@ -92,7 +94,8 @@ The build bundles `assets/`, `arranger_keyboard/samples/` and `arranger_keyboard
 * `arranger_keyboard/drumkits/` – bundled SF2 kits and license
 * `tools/make_drum_sf2.py` – regenerates the compact SF2 kits from the upstream SoundFonts
 * `desktop_launcher.py` – application entry point
-* `assets/` – app icon and README screenshots
+* `TUTORIAL.md` – step-by-step guide with screenshots
+* `assets/` – app icon, README screenshots and tutorial images under `assets/docs/`
 
 ## Data locations
 

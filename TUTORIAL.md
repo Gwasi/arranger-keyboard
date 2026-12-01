@@ -1,0 +1,236 @@
+# Arranger Keyboard — Complete Tutorial
+
+This guide walks through every control in the app. Screenshots are from the current build.
+
+![Main window](assets/docs/01-main-window.png)
+
+## 1. Getting started
+
+### Build and run
+
+```bash
+bash build_macos.sh          # builds dist/Arranger Keyboard.app
+python desktop_launcher.py   # runs from source
+```
+
+Requires Python 3.9+ on macOS, PyInstaller, Pygame, PyObjC and the VST helper packages in `arranger_keyboard/requirements-vst.txt`.
+
+On launch, the app loads user styles, saved songs, added plugins and key bindings from `~/Library/Application Support/Arranger Keyboard/`.
+
+---
+
+## 2. Main screen
+
+The main screen has four areas: the green LCD, the control buttons on the right, the 48-key keybed, and the song library sidebar.
+
+### 2.1 LCD — style and voices
+
+* **STYLE** card (top-left): click to open the style list. Choose a built-in or user style. **IMPORT .STY** in that list imports Yamaha styles.
+* **VOICE 1** / **VOICE 2** cards: click either to open a two-level voice menu. Choose a category (PIANO, ELECTRIC PIANO, ORGAN, GUITAR, BASS, STRINGS, BRASS, WIND, SYNTH / LEAD, OTHER), then an instrument. Both voices play together for right-hand notes; VOICE 2 starts muted at 0%.
+* A voice card shows its category in small text, its name, a volume slider and a `v` dropdown arrow.
+* Plugin voices show a small **UI** button in their card.
+
+### 2.2 LCD — chord, ACMP and Harmony
+
+* The large **CHORD** card shows the recognized chord letter. It always displays the **C family** — transposing changes pitch, not the displayed letter.
+* **ACMP** pill: when on, left-hand chords play the style accompaniment.
+* **HARMONY** toggle sits beside the ACMP indicator. It adds a fifth above right-hand notes in both voice layers.
+* **Chord control** line at the bottom: `MULTI / SINGLE FINGER`. Click it to switch modes.
+
+Chord input:
+
+* **Multi-finger**: two keys in the left-hand C2–D3 zone — root + next key = minor, +4 = major, +7 = 7th, +11 = maj7, +5 = sus4, +9 = 6th. Three or more keys are read as a fingered chord.
+* **Single-finger**: root with a black key to its left = minor, a white key = 7th, both = m7.
+
+### 2.3 LCD — tempo, volume and mixer
+
+* **TEMPO**: 50–200 BPM. Click the value to type, drag or scroll to adjust.
+* **VOLUME**: 0–200%. Values above 100% use a post-effects gain stage.
+* **TRANSPOSE**: −12 to +12 semitones.
+* Four mixer fields: **MELODY** (voice 1), **COMP**, **PAD**, **BASS**. Drag or scroll over them; click to type.
+
+### 2.4 Effects and transport
+
+* **REVERB**, **CHORUS**, **SUSTAIN** knobs: drag vertically or scroll. Sustain 0% cuts released notes; 100% lets them ring.
+* **ACMP** — toggle accompaniment.
+* **SYNC START** — wait for a chord before starting.
+* **START / STOP** — start or stop the style.
+* **INTRO**, **MAIN A**, **MAIN B**, **FILL**, **ENDING** — section controls. Switching A/B while playing triggers the fill first; ENDING stops after its bars.
+* **ALL NOTES OFF** — panic button.
+
+### 2.5 Computer keyboard and MIDI
+
+* `Z–M` plays chord-zone notes; `Q–P` plays melody notes.
+* `Space` starts/stops (default binding); `Esc` quits. Use **KEY SETTINGS** to rebind START/STOP, ACMP, SYNC START, volume up/down and the section buttons.
+* MIDI CC values ≥64: `20` ending, `21` start, `22` sync, `24` fill, `25` main A, `26` main B.
+
+---
+
+## 3. Key settings
+
+Click **KEY SETTINGS** in the top bar.
+
+![Key settings](assets/docs/03-key-settings.png)
+
+1. Click a control row.
+2. Press the physical key you want to assign.
+3. `Esc` cancels a capture; **RESET DEFAULTS** restores the original layout.
+
+Bindings are stored in `~/Library/Application Support/Arranger Keyboard/key_bindings.json`. A key can only belong to one control.
+
+---
+
+## 4. Plugin manager
+
+![Plugin manager](assets/docs/04-plugin-manager.png)
+
+Open **PLUGIN MANAGER** to browse Audio Unit music devices and VST3 instruments.
+
+* Type in the search box to filter by name or key.
+* **PREVIEW / EDIT** opens the parameter editor for an added or previewed Audio Unit.
+* **OPEN UI** opens a VST3 plugin's native window in its helper process.
+* **REMOVE** detaches a plugin.
+* **ADD** asks you to choose a voice category:
+
+![Choose plugin category](assets/docs/05-plugin-category.png)
+
+Pick PIANO, E. PIANO, ORGAN, GUITAR, BASS, STRINGS, BRASS, WIND, SYNTH / LEAD or OTHER. The plugin then appears in that category in every voice picker, including the piano-roll editor. Preferences and categories are stored in `plugins.json`.
+
+---
+
+## 5. Song library
+
+The right sidebar lists saved songs.
+
+* **SAVE CURRENT SONG** stores the current style, tempo, transpose, both voices and their levels, harmony, mixer and section state.
+* Click a song to load it; use the pencil and trash icons to rename or delete.
+
+![Rename dialog](assets/docs/11-rename-dialog.png)
+
+The rename dialog has **CANCEL** and **RENAME / SAVE** buttons centered at the bottom. `Enter` confirms; `Esc` cancels.
+
+---
+
+## 6. Style editor
+
+Click **STYLE EDITOR** in the top bar.
+
+![Style editor](assets/docs/02-style-editor.png)
+
+### 6.1 Top bar and sections
+
+* `< BACK` returns to the main screen.
+* The style name can be clicked to rename it.
+* **KIT: <name> v** opens the drum-kit picker.
+* TEMPO, GRID, UNDO/REDO, PLAY, SAVE, SAVE COPY and DELETE are all in the top bar.
+* Tabs `1`–`5` switch INTRO, MAIN A, MAIN B, FILL and ENDING. Each section has its own drum, comp and note data.
+* `COPY FROM` copies another section's patterns; `CLEAR` empties the current section.
+
+### 6.2 Drum lanes
+
+Six lanes: KICK, SNARE, RIM, HAT, OPEN HAT, CRASH.
+
+* Click or drag on a lane to paint steps; right-click to erase.
+* Each lane has a volume readout with `−` / `+` buttons; scroll over them to adjust by 5%. Right-click mutes/restores.
+* The small folder icon before a lane opens the **drum sound picker** (see 6.5).
+
+### 6.3 Chord comp
+
+The CHORD COMP lane uses the current comp voice. Use the voice dropdown to change it and `−` / `+` for note length. Steps paint and erase like drum lanes.
+
+### 6.4 Piano roll
+
+Four note tracks: **BASS**, **MELODY**, **MELODY 2**, **PHRASE**.
+
+* `PENCIL` paints notes: click to add, drag a note edge to resize, drag a note to move.
+* `SELECT` selects notes: click, Shift/Cmd-click to toggle, or marquee-drag a box. Drag a selection to move all selected notes.
+* `COPY` / `PASTE` / `DEL` and `Cmd/Ctrl+C`, `Cmd/Ctrl+X`, `Cmd/Ctrl+V`, `Delete` work on selections.
+* The **timeline** above the roll shows beats; click a step to set the paste anchor. Pasted notes begin at that step.
+* The crosshair highlights the hovered column and row; the tooltip shows note name, step and note volume.
+* Floating `+` / `−` buttons zoom rows; the scrollbar on the right scrolls the pitch range. Mouse wheel scrolls octaves; Shift+wheel scrolls semitones.
+* Hover a note and scroll the mouse wheel to change **that note's volume** (0–200%). It is stored in the note entry.
+* `MELODY`, `MELODY 2` and `PHRASE` have `−` / `+` volume buttons on the left of the roll.
+
+### 6.5 Drum kit and individual sounds
+
+The **KIT** picker has 27 base kits plus 59 named style presets. Kits come from FluidR3 GM (MIT), GeneralUser GS (permissive) and ChaosBank (CC0), including SC-88 workstation kits. Presets such as Trap, EDM, Afrobeat and Acoustic folk-praise mix kit pieces.
+
+![Drum kit picker](assets/docs/08-drum-kit-picker.png)
+
+The folder icon beside a drum lane opens the sound picker:
+
+![Drum sound categories](assets/docs/09-drum-sound-categories.png)
+
+1. **USE KIT DEFAULT** — remove overrides for that piece.
+2. **LOAD AUDIO FILE...** — choose your own WAV/AIFF/MP3/M4A/CAF file.
+3. A **sound category** — KICK, SNARE, RIM, HAT, OPEN HAT, CRASH, CLAP, TOM 1–3.
+
+Pick a category to see every kit's version of that sound:
+
+![Kit pieces](assets/docs/10-drum-kit-pieces.png)
+
+Selecting one assigns that kit piece to the lane. You can put any sound on any lane. Right-click the folder icon to reset. Custom audio paths and borrowed kit pieces are saved with the style.
+
+### 6.6 Voice pickers in the editor
+
+Every note-track voice dropdown uses the same category → instrument menu as the main screen, with a search field:
+
+![Voice categories](assets/docs/06-voice-categories.png)
+
+Type an instrument name such as `sax` to search across all categories:
+
+![Wind instruments](assets/docs/07-voice-instruments.png)
+
+The WIND category includes soprano, alto, tenor and baritone saxophones plus any wind plugins you add.
+
+### 6.7 Saving and auditioning
+
+* `> PLAY` starts auditioning the edited style; the section trigger buttons audition individual sections.
+* **SAVE** writes to the user style library; **SAVE COPY** creates a new named style.
+* `Cmd/Ctrl+Z` undo, `Shift+Cmd/Ctrl+Z` redo, `Cmd/Ctrl+S` save.
+
+---
+
+## 7. Yamaha style import
+
+In the main screen, open the STYLE list and click **IMPORT .STY**, or drag a `.sty`, `.prs`, `.sst` or `.bcs` file onto the window.
+
+* SFF1/SFF2 markers become INTRO, MAIN A/B, FILL and ENDING sections.
+* CASM channel maps identify drums, bass, comp, phrase, melody and melody 2.
+* The Chord 1/2 parts are preserved as background melodies in MELODY 2 / PHRASE.
+* Imported styles are saved to the user style library and can be edited like built-ins.
+
+Re-import a style after an importer update to pick up new background melodies.
+
+---
+
+## 8. Data files and credits
+
+| File | Contents |
+|---|---|
+| `user_styles.json` | User and imported styles, including per-note volumes and drum overrides |
+| `songs` file | Saved songs |
+| `plugins.json` | Added plugins and their voice categories |
+| `key_bindings.json` | Custom control keys |
+| `vst_state/` | VST3 state/cache |
+
+Bundled SF2 kits are from FluidR3 GM (MIT), GeneralUser GS (GeneralUser GS License v2.0) and ChaosBank (CC0). Full credits are in `arranger_keyboard/drumkits/DRUMKIT_LICENSE.md`. The UI uses Noto Sans Lisu with per-character Unicode fallback.
+
+---
+
+## 9. Keyboard shortcut reference
+
+| Key | Action (default) |
+|---|---|
+| `Space` | Start / stop |
+| `Esc` | Quit main screen / close dialog / go back in menus |
+| `Z–M` | Chord-zone notes |
+| `Q–P` | Melody notes |
+| `1–5` | Style-editor sections |
+| `[` / `]` | Previous / next note track |
+| `Cmd/Ctrl+C`, `X`, `V` | Copy, cut, paste in editor |
+| `Delete` / `Backspace` | Delete selected notes |
+| `Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z` | Undo / redo |
+| `Cmd/Ctrl+S` | Save style |
+
+All control keys except the note keys can be reassigned in **KEY SETTINGS**.
