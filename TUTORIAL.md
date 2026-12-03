@@ -123,7 +123,26 @@ The rename dialog has **CANCEL** and **RENAME / SAVE** buttons centered at the b
 
 ---
 
-## 6. Style editor
+## 6. Recording a performance
+
+The small red circle in the top bar is the record button.
+
+1. Click the red circle. It flashes to show recording is armed and a message appears.
+2. Press **START**. Recording begins at the exact moment playback starts.
+3. Play normally — notes from the computer keyboard or a MIDI controller are captured. Melody notes go to channel 1, chord notes to channel 2, and section changes become MIDI markers.
+4. Press **STOP** to finish. If the style stops naturally, recording also finishes.
+
+The MIDI file is saved to:
+
+```text
+~/Documents/Arranger Keyboard/Performance YYYY-MM-DD HH-MM-SS.mid
+```
+
+A confirmation notification shows the filename. Click the red circle again while armed to cancel before starting.
+
+---
+
+## 7. Style editor
 
 Click **STYLE EDITOR** in the top bar.
 
@@ -203,7 +222,7 @@ The WIND category includes soprano, alto, tenor and baritone saxophones plus any
 
 ---
 
-## 7. Importing Yamaha styles
+## 8. Importing Yamaha styles
 
 The app can import Yamaha arranger styles and turn them into editable native styles.
 
@@ -268,7 +287,7 @@ If the original file is no longer available, the existing saved style keeps work
 
 ---
 
-## 8. Data files and credits
+## 9. Data files and credits
 
 | File | Contents |
 |---|---|
@@ -282,7 +301,7 @@ Bundled SF2 kits are from FluidR3 GM (MIT), GeneralUser GS (GeneralUser GS Licen
 
 ---
 
-## 9. Keyboard shortcut reference
+## 10. Keyboard shortcut reference
 
 | Key | Action (default) |
 |---|---|

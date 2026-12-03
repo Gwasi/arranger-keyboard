@@ -20,6 +20,7 @@ from drumsets import DEFAULT_DRUM_SET, recommend_set
 from engine import Engine, NOTE_TRACKS
 from filedialog import open_style_file
 from keybindings import (BINDABLE, action_for, load_bindings, save_bindings)
+from recorder import PerformanceRecorder
 from fontkit import UnicodeFonts
 from midi_input import MidiInput
 from style_editor import StyleEditor
@@ -428,6 +429,9 @@ class App:
         self.midi = MidiInput(self._midi_note_on, self._midi_note_off,
                               self._midi_sustain, self._midi_all_off,
                               self._midi_cc)
+        self.recorder = PerformanceRecorder()
+        self.record_channels = {}
+        self.record_rect = pygame.Rect(820, 16, 24, 24)
 
         self.bg = grad_surface(APP_W, APP_H, "#1a1e27", "#0c0e12")
         self.scrim = pygame.Surface((APP_W, APP_H), pygame.SRCALPHA)
@@ -2268,22 +2272,59 @@ class App:
 
     def _intro(self):
         self.engine.intro_button()
+        if self.recorder.recording:
+            self.recorder.marker("INTRO")
         self._update_ui()
 
     def _ending(self):
         self.engine.ending_button()
+        if self.recorder.recording:
+            self.recorder.marker("ENDING")
+        self._update_ui()
+
+    def _toggle_record(self):
+        if self.recorder.recording:
+            self._notify("Recording is running — press STOP to finish.", 2.5)
+            return
+        if self.recorder.armed:
+            self.recorder.cancel()
+            self._notify("Recording cancelled.", 2.0)
+        else:
+            self.recorder.arm()
+            self._notify("Recording armed — press START to begin.", 3.0)
         self._update_ui()
 
     def _start(self):
+        was_running = self.engine.running
         self.engine.start_button()
+        if (not was_running and self.engine.running
+                and self.recorder.armed):
+            self.recorder.begin(self.engine.tempo, self.engine.transpose)
+            self._notify("Recording started.", 2.0)
+        elif was_running and not self.engine.running:
+            self._finish_record()
+        self._update_ui()
+
+    def _finish_record(self):
+        if not self.recorder.recording:
+            return
+        path = self.recorder.stop()
+        if path is not None:
+            self._notify("Saved %s" % path.name, 5.0)
+        else:
+            self._notify("Could not save recording.", 3.0)
         self._update_ui()
 
     def _main(self, section):
         self.engine.main_button(section)
+        if self.recorder.recording:
+            self.recorder.marker("MAIN " + section)
         self._update_ui()
 
     def _fill(self):
         self.engine.fill_button()
+        if self.recorder.recording:
+            self.recorder.marker("FILL")
         self._update_ui()
 
     # ------------------------------------------------------------------
@@ -2292,7 +2333,11 @@ class App:
             return
         self.sustained.discard(midi)
         self.pressed.add(midi)
-        self.engine.note_on(midi, velocity)
+        kind = self.engine.note_on(midi, velocity)
+        if self.recorder.recording:
+            channel = 1 if kind == "chord" else 0
+            self.record_channels[midi] = channel
+            self.recorder.note_on(midi, velocity, channel=channel)
         self._update_ui()
 
     def _key_release(self, midi):
@@ -2303,6 +2348,9 @@ class App:
             self.sustained.add(midi)
         else:
             self.engine.note_off(midi)
+            if self.recorder.recording:
+                self.recorder.note_off(
+                    midi, channel=self.record_channels.pop(midi, 0))
         self._update_ui()
 
     def _midi_note_on(self, midi, velocity):
@@ -2507,6 +2555,9 @@ class App:
                     return
             if not box.collidepoint(pos):
                 self._close_list()
+            return
+        if self.record_rect.collidepoint(pos):
+            self._toggle_record()
             return
         if self._sidebar_toggle_rect().collidepoint(pos):
             self._toggle_sidebar()
@@ -3389,6 +3440,20 @@ class App:
                 continue
             b.draw(sc)
 
+        rec = self.record_rect
+        rec_hover = rec.collidepoint(pygame.mouse.get_pos())
+        active = self.recorder.armed or self.recorder.recording
+        outer = "#ff5b5b" if rec_hover else ("#d93b46" if active else "#b83945")
+        pygame.draw.circle(sc, outer, rec.center, 13)
+        pygame.draw.circle(sc, "#5a1620" if active else "#7a1e28",
+                           rec.center, 10)
+        if self.recorder.recording:
+            pygame.draw.circle(sc, "#ff4d4f", rec.center, 6)
+        elif self.recorder.armed:
+            pygame.draw.circle(sc, "#ff9b9b", rec.center, 5)
+        else:
+            pygame.draw.circle(sc, "#ff4d4f", rec.center, 7)
+
         self.draw_keys(sc)
 
         split_x = int(round(KEY_X + self.ww * self.split_slot))
@@ -3517,6 +3582,8 @@ class App:
                     pygame.key.set_text_input_rect(input_rect)
             self.midi.poll()
             self._poll_plugins()
+            if self.recorder.recording and not self.engine.running:
+                self._finish_record()
             pos = pygame.mouse.get_pos()
             for b in self.buttons:
                 b.hover = b.rect.collidepoint(pos)

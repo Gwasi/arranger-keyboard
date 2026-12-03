@@ -20,6 +20,7 @@ A macOS arranger-keyboard workstation built with Python, Pygame and Apple's Gene
 * **Mixer**: master volume **0–200%**, per-voice volumes (inside the VOICE 1 / VOICE 2 boxes), MELODY / COMP / PAD / BASS part levels, TEMPO and TRANSPOSE fields. Drag a voice slider or scroll over it to set the level; click an LCD value to type, and use knobs/fields with drag or wheel.
 * **Effects**: REVERB, CHORUS and SUSTAIN knobs. `ALL NOTES OFF` is a panic button.
 * **Song library**: save, load, rename and delete complete songs in the right-hand panel. Saved songs include style, tempo, transpose, both voices and their levels, harmony and mixer state.
+* **Performance recording**: click the red **record** button in the top bar to arm recording, then press **START** — capture begins as soon as playback starts. Press **STOP** to finish. A MIDI file containing your notes and section markers is saved to `~/Documents/Arranger Keyboard/Performance YYYY-MM-DD HH-MM-SS.mid`.
 
 ### Style editor
 
@@ -41,7 +42,7 @@ Open with **STYLE EDITOR** on the main screen. Every section (`INTRO`, `MAIN A`,
 
 * Built-in styles: **8Beat Pop, Dance Pop, Rock, Bossa Nova, Waltz, Pop Ballad, Slow Go Go, Country**.
 * User styles live in `~/Library/Application Support/Arranger Keyboard/user_styles.json` and load automatically at startup.
-* **Yamaha style import**: click **IMPORT .STY** in the STYLE list or drag a `.sty`, `.prs`, `.sst` or `.bcs` file onto the window. SFF1/SFF2 markers and CASM channel maps are converted into editable Main A/Main B, Fill, Intro and Ending patterns. Drum lanes, bass and comp come from their mapped channels; Chord 1/2 pitched lines are preserved as background melodies in MELODY 2 / PHRASE. Imported styles are saved to the user style library and can be edited like built-ins. Re-import a style after an importer update to pick up newly extracted parts. See the [illustrated import guide](TUTORIAL.md#7-importing-yamaha-styles).
+* **Yamaha style import**: click **IMPORT .STY** in the STYLE list or drag a `.sty`, `.prs`, `.sst` or `.bcs` file onto the window. SFF1/SFF2 markers and CASM channel maps are converted into editable Main A/Main B, Fill, Intro and Ending patterns. Drum lanes, bass and comp come from their mapped channels; Chord 1/2 pitched lines are preserved as background melodies in MELODY 2 / PHRASE. Imported styles are saved to the user style library and can be edited like built-ins. Re-import a style after an importer update to pick up newly extracted parts. See the [illustrated import guide](TUTORIAL.md#8-importing-yamaha-styles).
 
 ### Plugins
 
