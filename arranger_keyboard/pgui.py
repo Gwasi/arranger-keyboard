@@ -431,7 +431,7 @@ class App:
                               self._midi_cc)
         self.recorder = PerformanceRecorder()
         self.record_channels = {}
-        self.record_rect = pygame.Rect(820, 16, 24, 24)
+        self.record_rect = pygame.Rect(520, 266, 20, 20)
 
         self.bg = grad_surface(APP_W, APP_H, "#1a1e27", "#0c0e12")
         self.scrim = pygame.Surface((APP_W, APP_H), pygame.SRCALPHA)
@@ -3443,16 +3443,18 @@ class App:
         rec = self.record_rect
         rec_hover = rec.collidepoint(pygame.mouse.get_pos())
         active = self.recorder.armed or self.recorder.recording
+        self.text("REC :", 8, COL_LCD_TX, True,
+                  (rec.x - 44, rec.y + 5))
         outer = "#ff5b5b" if rec_hover else ("#d93b46" if active else "#b83945")
-        pygame.draw.circle(sc, outer, rec.center, 13)
+        pygame.draw.circle(sc, outer, rec.center, 10)
         pygame.draw.circle(sc, "#5a1620" if active else "#7a1e28",
-                           rec.center, 10)
+                           rec.center, 7)
         if self.recorder.recording:
-            pygame.draw.circle(sc, "#ff4d4f", rec.center, 6)
+            pygame.draw.circle(sc, "#ff4d4f", rec.center, 4)
         elif self.recorder.armed:
-            pygame.draw.circle(sc, "#ff9b9b", rec.center, 5)
+            pygame.draw.circle(sc, "#ff9b9b", rec.center, 4)
         else:
-            pygame.draw.circle(sc, "#ff4d4f", rec.center, 7)
+            pygame.draw.circle(sc, "#ff4d4f", rec.center, 5)
 
         self.draw_keys(sc)
 

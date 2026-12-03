@@ -125,7 +125,7 @@ The rename dialog has **CANCEL** and **RENAME / SAVE** buttons centered at the b
 
 ## 6. Recording a performance
 
-The small red circle in the top bar is the record button.
+The small red circle beside `REC :` in the LCD's bottom-right corner is the record button.
 
 1. Click the red circle. It flashes to show recording is armed and a message appears.
 2. Press **START**. Recording begins at the exact moment playback starts.

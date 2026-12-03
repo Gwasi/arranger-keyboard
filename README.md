@@ -20,7 +20,7 @@ A macOS arranger-keyboard workstation built with Python, Pygame and Apple's Gene
 * **Mixer**: master volume **0–200%**, per-voice volumes (inside the VOICE 1 / VOICE 2 boxes), MELODY / COMP / PAD / BASS part levels, TEMPO and TRANSPOSE fields. Drag a voice slider or scroll over it to set the level; click an LCD value to type, and use knobs/fields with drag or wheel.
 * **Effects**: REVERB, CHORUS and SUSTAIN knobs. `ALL NOTES OFF` is a panic button.
 * **Song library**: save, load, rename and delete complete songs in the right-hand panel. Saved songs include style, tempo, transpose, both voices and their levels, harmony and mixer state.
-* **Performance recording**: click the red **record** button in the top bar to arm recording, then press **START** — capture begins as soon as playback starts. Press **STOP** to finish. A MIDI file containing your notes and section markers is saved to `~/Documents/Arranger Keyboard/Performance YYYY-MM-DD HH-MM-SS.mid`.
+* **Performance recording**: click the red **record** button beside `REC :` in the LCD's bottom-right corner to arm recording, then press **START** — capture begins as soon as playback starts. Press **STOP** to finish. A MIDI file containing your notes and section markers is saved to `~/Documents/Arranger Keyboard/Performance YYYY-MM-DD HH-MM-SS.mid`.
 
 ### Style editor
 
