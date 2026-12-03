@@ -191,6 +191,10 @@ class BankSynth:
         self._user_sample_drums = {}
         self._user_sample_paths = {}
         self._user_drum_sources = {}
+        self._recording = False
+        self._record_chunks = []
+        self._tap_block = None
+        self._tap_format = None
         for drum_name, (filename, gain) in SAMPLE_DRUMS.items():
             entry = self._load_sample_drum(filename, gain, out_node)
             if entry is not None:
@@ -842,6 +846,74 @@ class BankSynth:
                 with self._lock:
                     self._user_sample_paths.pop(name, None)
 
+    # ---- output recording -------------------------------------------
+    def start_recording(self):
+        """Tap the master output and buffer PCM audio until stopped."""
+        if self._recording:
+            return False
+        fmt = av.AVAudioFormat.alloc().initStandardFormatWithSampleRate_channels_(
+            44100, 2)
+
+        def tap(buffer, when):
+            if not self._recording:
+                return
+            frames = int(buffer.frameLength())
+            if frames <= 0:
+                return
+            data = buffer.floatChannelData()
+            try:
+                left = bytes(data[0].as_buffer(frames * 4))
+                right = bytes(data[1].as_buffer(frames * 4))
+            except Exception:
+                return
+            with self._lock:
+                self._record_chunks.append((left, right))
+
+        self._tap_block = tap
+        self._tap_format = fmt
+        with self._lock:
+            self._record_chunks = []
+            self._recording = True
+        try:
+            self._mixer.installTapOnBus_bufferSize_format_block_(
+                0, 1024, fmt, tap)
+        except Exception as exc:
+            with self._lock:
+                self._recording = False
+            print("Output tap unavailable (%s)." % exc)
+            return False
+        return True
+
+    def stop_recording(self):
+        """Return interleaved 16-bit PCM and its sample rate."""
+        if not self._recording:
+            return None
+        try:
+            self._mixer.removeTapOnBus_(0)
+        except Exception:
+            pass
+        with self._lock:
+            self._recording = False
+            chunks = list(self._record_chunks)
+            self._record_chunks = []
+        self._tap_block = None
+        self._tap_format = None
+        if not chunks:
+            return b"", 44100
+        left = b"".join(item[0] for item in chunks)
+        right = b"".join(item[1] for item in chunks)
+        import numpy as np
+        l = np.frombuffer(left, dtype="<f4")
+        r = np.frombuffer(right, dtype="<f4")
+        count = min(len(l), len(r))
+        stereo = np.empty(count * 2, dtype=np.float32)
+        stereo[0::2] = l[:count]
+        stereo[1::2] = r[:count]
+        pcm = np.nan_to_num(stereo, nan=0.0, posinf=1.0, neginf=-1.0)
+        pcm = np.clip(pcm, -1.0, 1.0)
+        pcm = (pcm * 32767.0).astype("<i2")
+        return pcm.tobytes(), 44100
+
     # ------------------------------------------------------------------
     def set_master(self, value):
         value = max(0.0, min(2.0, float(value)))
@@ -963,6 +1035,12 @@ class BankSynth:
             for timer in list(self._timers):
                 timer.cancel()
             self._timers.clear()
+            if self._recording:
+                try:
+                    self._mixer.removeTapOnBus_(0)
+                except Exception:
+                    pass
+                self._recording = False
             self.all_notes_off()
             for unit in list(self._plugin_units.values()):
                 if isinstance(unit, VstInstrument):

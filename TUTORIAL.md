@@ -129,13 +129,13 @@ The small red circle beside `REC :` in the LCD's bottom-right corner is the reco
 
 1. Click the red circle. It flashes to show recording is armed and a message appears.
 2. Press **START**. Recording begins at the exact moment playback starts.
-3. Play normally — notes from the computer keyboard or a MIDI controller are captured. Melody notes go to channel 1, chord notes to channel 2, and section changes become MIDI markers.
+3. Play normally — everything you hear is captured: style accompaniment, drums, both voice layers and effects.
 4. Press **STOP** to finish. If the style stops naturally, recording also finishes.
 
-The MIDI file is saved to:
+The stereo WAV file is saved to:
 
 ```text
-~/Documents/Arranger Keyboard/Performance YYYY-MM-DD HH-MM-SS.mid
+~/Documents/Arranger Keyboard/Performance YYYY-MM-DD HH-MM-SS.wav
 ```
 
 A confirmation notification shows the filename. Click the red circle again while armed to cancel before starting.

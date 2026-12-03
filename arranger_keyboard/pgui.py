@@ -429,7 +429,7 @@ class App:
         self.midi = MidiInput(self._midi_note_on, self._midi_note_off,
                               self._midi_sustain, self._midi_all_off,
                               self._midi_cc)
-        self.recorder = PerformanceRecorder()
+        self.recorder = PerformanceRecorder(self.synth)
         self.record_channels = {}
         self.record_rect = pygame.Rect(520, 266, 20, 20)
 
