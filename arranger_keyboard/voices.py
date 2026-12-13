@@ -1,5 +1,7 @@
 """Yamaha-style voice categories used by the plugin manager and voice lists."""
 
+from builtin_instruments import BUILTIN_CATEGORY_MAP
+
 # category key, display label
 CATEGORIES = [
     ("piano", "PIANO"),
@@ -31,6 +33,10 @@ BUILTIN_CATEGORIES = {
     "tenorsax": "wind",
     "barisax": "wind",
 }
+
+# The 20-instruments-per-category built-in catalog (builtin_instruments.py)
+# extends the same category map.
+BUILTIN_CATEGORIES.update(BUILTIN_CATEGORY_MAP)
 
 
 def category_label(key):

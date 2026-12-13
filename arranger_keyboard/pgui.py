@@ -1388,8 +1388,9 @@ class App:
         if kind == "style":
             return (pygame.Rect(48, 68, 624, 216), 60, 110,
                     3, 180, 70, 8, 12, 2)
+        # Voice overlays fit a third row (categories list 20+ instruments).
         return (pygame.Rect(48, 68, 624, 300), 60, 110,
-                3, 180, 70, 8, 12, 2)
+                3, 180, 70, 8, 12, 3)
 
     def _list_items(self):
         if self.list_overlay == "style":

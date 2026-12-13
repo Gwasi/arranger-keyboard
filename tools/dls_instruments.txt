@@ -1,0 +1,226 @@
+  0   0  Piano 1
+  0   8  Piano 1
+  0  16  Piano 1d
+  1   0  Piano 2
+  1   8  Piano 2
+  2   0  Piano 3
+  2   8  Piano 3
+  3   0  Honky-tonk
+  3   8  Honky-tonk
+  4   0  E.Piano 1
+  4   8  Detuned EP 1
+  4  16  E.Piano 1v
+  4  24  60's E.Piano
+  5   0  E.Piano 2
+  5   8  Detuned EP 2
+  5  16  E.Piano 2v
+  6   0  Harpsichord
+  6   8  Coupled Hps.
+  6  16  Harpsichord
+  6  24  Harpsi.o
+  7   0  Clav.
+  8   0  Celesta
+  9   0  Glockenspiel
+ 10   0  Music Box
+ 11   0  Vibraphone
+ 11   8  Vibraphone
+ 12   0  Marimba
+ 12   8  Marimba
+ 13   0  Xylophone
+ 14   0  Tubular-bell
+ 14   8  Church Bell
+ 14   9  Carillon
+ 15   0  Santur
+ 16   0  Organ 1
+ 16   8  Detuned Or.1
+ 16  16  60's Organ 1
+ 16  32  Organ 4
+ 17   0  Organ 2
+ 17   8  Detuned Or.2
+ 17  32  Organ 5
+ 18   0  Organ 3
+ 19   0  Church Org.1
+ 19   8  Church Org.2
+ 19  16  Church Org.3
+ 20   0  Reed Organ
+ 21   0  Accordion Fr
+ 21   8  Accordion It
+ 22   0  Harmonica
+ 23   0  Bandoneon
+ 24   0  Nylon-str.Gt
+ 24   8  Ukulele
+ 24  16  Nylon Gt.o
+ 24  32  Nylon Gt.2
+ 25   0  Steel-str.Gt
+ 25   8  12-str.Gt
+ 25  16  Mandolin
+ 26   0  Jazz Gt.
+ 26   8  Hawaiian Gt.
+ 27   0  Clean Gt.
+ 27   8  Chorus Gt.
+ 28   0  Muted Gt.
+ 28   8  Funk Gt.
+ 28  16  Funk Gt.2
+ 29   0  Overdrive Gt
+ 30   0  DistortionGt
+ 30   8  Feedback Gt.
+ 31   0  Gt.Harmonics
+ 31   8  Gt. Feedback
+ 32   0  Acoustic Bs.
+ 33   0  Fingered Bs.
+ 34   0  Picked Bs.
+ 35   0  Fretless Bs.
+ 36   0  Slap Bass 1
+ 37   0  Slap Bass 2
+ 38   0  Synth Bass 1
+ 38   1  SynthBass101
+ 38   8  Synth Bass 3
+ 39   0  Synth Bass 2
+ 39   8  Synth Bass 4
+ 39  16  Rubber Bass
+ 40   0  Violin
+ 40   8  Slow Violin
+ 41   0  Viola
+ 42   0  Cello
+ 43   0  Contrabass
+ 44   0  Tremolo Str
+ 45   0  PizzicatoStr
+ 46   0  Harp
+ 47   0  Timpani
+ 48   0  Strings
+ 48   8  Orchestra
+ 49   0  Slow Strings
+ 50   0  Syn.Strings1
+ 50   8  Syn.Strings3
+ 51   0  Syn.Strings2
+ 52   0  Choir Aahs
+ 52  32  Choir Aahs 2
+ 53   0  Voice Oohs
+ 54   0  SynVox
+ 55   0  OrchestraHit
+ 56   0  Trumpet
+ 57   0  Trombone
+ 57   1  Trombone 2
+ 58   0  Tuba
+ 59   0  MutedTrumpet
+ 60   0  French Horns
+ 60   1  Fr.Horn 2
+ 61   0  Brass 1
+ 61   8  Brass 2
+ 62   0  Synth Brass1
+ 62   8  Synth Brass3
+ 62  16  AnalogBrass1
+ 63   0  Synth Brass2
+ 63   8  Synth Brass4
+ 63  16  AnalogBrass2
+ 64   0  Soprano Sax
+ 65   0  Alto Sax
+ 66   0  Tenor Sax
+ 67   0  Baritone Sax
+ 68   0  Oboe
+ 69   0  English Horn
+ 70   0  Bassoon
+ 71   0  Clarinet
+ 72   0  Piccolo
+ 73   0  Flute
+ 74   0  Recorder
+ 75   0  Pan Flute
+ 76   0  Bottle Blow
+ 77   0  Shakuhachi
+ 78   0  Whistle
+ 79   0  Ocarina
+ 80   0  Square Wave
+ 80   1  Square
+ 80   8  Sine Wave
+ 81   0  Saw Wave
+ 81   1  Saw
+ 81   8  Doctor Solo
+ 82   0  Syn.Calliope
+ 83   0  Chiffer Lead
+ 84   0  Charang
+ 85   0  Solo Vox
+ 86   0  5th Saw Wave
+ 87   0  Bass & Lead
+ 88   0  Fantasia
+ 89   0  Warm Pad
+ 90   0  Polysynth
+ 91   0  Space Voice
+ 92   0  Bowed Glass
+ 93   0  Metal Pad
+ 94   0  Halo Pad
+ 95   0  Sweep Pad
+ 96   0  Ice Rain
+ 97   0  Soundtrack
+ 98   0  Crystal
+ 98   1  Syn Mallet
+ 99   0  Atmosphere
+100   0  Brightness
+101   0  Goblin
+102   0  Echo Drops
+102   1  Echo Bell
+102   2  Echo Pan
+103   0  Star Theme
+104   0  Sitar
+104   1  Sitar 2
+105   0  Banjo
+106   0  Shamisen
+107   0  Koto
+107   8  Taisho Koto
+108   0  Kalimba
+109   0  Bagpipe
+110   0  Fiddle
+111   0  Shanai
+112   0  Tinkle Bell
+113   0  Agogo
+114   0  Steel Drums
+115   0  Woodblock
+115   8  Castanets
+116   0  Taiko
+116   8  Concert BD
+117   0  Melo. Tom 1
+117   8  Melo. Tom 2
+118   0  Synth Drum
+118   8  808 Tom
+118   9  Elec Perc.
+119   0  Reverse Cym.
+120   0  Gt.FretNoise
+120   1  Gt.Cut Noise
+120   2  String Slap
+121   0  Breath Noise
+121   1  Fl.Key Click
+122   0  Seashore
+122   1  Rain
+122   2  Thunder
+122   3  Wind
+122   4  Stream
+122   5  Bubble
+123   0  Bird
+123   1  Dog
+123   2  Horse-Gallop
+123   3  Bird 2
+124   0  Telephone 1
+124   1  Telephone 2
+124   2  DoorCreaking
+124   3  Door
+124   4  Scratch
+124   5  Wind Chimes
+125   0  Helicopter
+125   1  Car-Engine
+125   2  Car-Stop
+125   3  Car-Pass
+125   4  Car-Crash
+125   5  Siren
+125   6  Train
+125   7  Jetplane
+125   8  Starship
+125   9  Burst Noise
+126   0  Applause
+126   1  Laughing
+126   2  Screaming
+126   3  Punch
+126   4  Heart Beat
+126   5  Footsteps
+127   0  Gun Shot
+127   1  Machine Gun
+127   2  Lasergun
+127   3  Explosion

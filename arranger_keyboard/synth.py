@@ -13,7 +13,9 @@ import numpy as np
 import pygame
 from scipy.signal import butter, lfilter
 
+from builtin_instruments import BUILTIN_BY_KEY, fallback_recipe
 from core import SR, sample_path
+import synthrecipes
 
 CACHE_MAX = 160
 LIVE_SECONDS = 4.0
@@ -105,7 +107,7 @@ class Synth:
             self.cache.move_to_end(key)
             return snd
         length = LIVE_SECONDS if live else max(0.06, float(dur))
-        sig = self._render(voice, midi, length)
+        sig = self._render(voice, midi, length, live=live)
         return self._store(key, self._to_sound(sig))
 
     def drum(self, name, open_=False):
@@ -127,7 +129,13 @@ class Synth:
         return pygame.mixer.Sound(buffer=arr.tobytes())
 
     # ------------------------------------------------------------------
-    def _render(self, voice, midi, dur):
+    def _render(self, voice, midi, dur, live=False):
+        if voice in BUILTIN_BY_KEY:
+            entry = BUILTIN_BY_KEY[voice]
+            if entry[3][0] == "syn":
+                return synthrecipes.render(entry[3][1], midi, dur, live)
+            # DLS-backed built-ins degrade to the closest legacy recipe.
+            return self._render(fallback_recipe(voice), midi, dur, live)
         f = midi_hz(midi)
         total = dur + (0.05 if voice in ("piano", "ep") else 0.5)
         n = max(64, int(total * SR))

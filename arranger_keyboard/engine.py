@@ -3,6 +3,7 @@
 import threading
 import time
 
+from builtin_instruments import BUILTIN_CHOICES
 from core import (BLACK_PCS, CHORD_TYPES, KEY_LOW, NOTE_NAMES, SPLIT, STYLES,
                   TWO_KEY, VOICES, load_user_styles)
 from drumsets import DEFAULT_DRUM_SET
@@ -106,7 +107,8 @@ class Engine:
         except Exception:
             plugins = []
         with self.lock:
-            self.voice_choices = list(VOICES) + list(plugins)
+            self.voice_choices = list(VOICES) + list(BUILTIN_CHOICES) \
+                + list(plugins)
             self.voice_labels = dict(self.voice_choices)
             self.voice_categories = dict(BUILTIN_CATEGORIES)
             category_fn = getattr(self.synth, "plugin_category", None)

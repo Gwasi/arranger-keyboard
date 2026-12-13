@@ -26,7 +26,7 @@ The main screen has four areas: the green LCD, the control buttons on the right,
 ### 2.1 LCD — style and voices
 
 * **STYLE** card (top-left): click to open the style list. Choose a built-in or user style. **IMPORT .STY** in that list imports Yamaha styles.
-* **VOICE 1** / **VOICE 2** cards: click either to open a two-level voice menu. Choose a category (PIANO, ELECTRIC PIANO, ORGAN, GUITAR, BASS, STRINGS, BRASS, WIND, SYNTH / LEAD, OTHER), then an instrument. Both voices play together for right-hand notes; VOICE 2 starts muted at 0%.
+* **VOICE 1** / **VOICE 2** cards: click either to open a two-level voice menu. Choose a category (PIANO, ELECTRIC PIANO, ORGAN, GUITAR, BASS, STRINGS, BRASS, WIND, SYNTH / LEAD, OTHER), then an instrument. Every category ships **20 built-in instruments** (grands and uprights, Rhodes/Wurlitzer/Clavinet electric pianos, Hammond and pipe organs, acoustic and electric guitars, basses, orchestral strings, brass, winds, world instruments, synth leads and pads) — all playable offline with no plugins installed. Scroll the instrument list with the `‹` `›` buttons or the scrollbar on the right. Both voices play together for right-hand notes; VOICE 2 starts muted at 0%.
 * A voice card shows its category in small text, its name, a volume slider and a `v` dropdown arrow.
 * Plugin voices show a small **UI** button in their card.
 
@@ -212,7 +212,7 @@ Type an instrument name such as `sax` to search across all categories:
 
 ![Wind instruments](assets/docs/07-voice-instruments.png)
 
-The WIND category includes soprano, alto, tenor and baritone saxophones plus any wind plugins you add.
+The WIND category includes the soprano, alto, tenor and baritone saxophones, 14 more built-in winds (flute, clarinet, oboe, bassoon, shakuhachi, bagpipe, harmonica, …) plus any wind plugins you add. Built-in instruments never need installing; search finds them by name across all categories.
 
 ### 6.7 Saving and auditioning
 

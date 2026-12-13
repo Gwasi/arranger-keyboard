@@ -8,11 +8,17 @@ import time
 import AVFoundation as av
 from Foundation import NSURL
 
+from collections import OrderedDict
+
 from auparams import ParameterCatalog, read_parameter, write_parameter
-from core import drumkit_path, sample_path
+from builtin_instruments import (BUILTIN_BY_KEY, BUILTIN_RELEASE,
+                                 DLS_MELODIC_BANK, dls_spec)
+from core import SR, drumkit_path, sample_path
 from drumsets import (BASE_KITS, DEFAULT_DRUM_SET, DRUM_SOURCE_NOTES,
                       SF2_FILES, resolve_set)
+import numpy as np
 from plugins import PluginCatalog
+import synthrecipes
 from vsthost import VstInstrument, is_vst_key, vst_path, vst_plugin_name
 
 BANK_PATH = ("/System/Library/Components/CoreAudio.component/Contents/"
@@ -78,6 +84,179 @@ def _velocity(v):
     return max(1, min(127, int(round(127.0 * (v ** 0.65)))))
 
 
+class SynthVoiceHandle:
+    """Sampler-shaped facade for a recipe-rendered built-in voice.
+
+    Notes are rendered offline with ``synthrecipes.render`` into PCM buffers
+    (cached per voice/note) and scheduled on a small pool of
+    ``AVAudioPlayerNode``s.  Exposing the ``AVAudioUnitSampler`` note API
+    lets the existing token, tail, sustain, stop and recording machinery
+    drive synthesized voices without any special cases.
+    """
+
+    POOL = 12
+    CACHE_MAX = 48
+
+    def __init__(self, bank, voice, recipe):
+        self._bank = bank
+        self.voice = voice
+        self.recipe = recipe
+        self._players = []
+        self._cache = OrderedDict()      # key -> (buffer, seconds)
+        self._active = {}                # (channel, midi) -> [player, vol]
+        self._gate = {}                  # midi -> scheduled length (timed)
+        self._idx = 0
+        self._lock = bank._lock
+
+    # -- internals -------------------------------------------------------
+    def _ensure_players(self):
+        """Create the player pool (call with ``self._lock`` held)."""
+        if self._players:
+            return
+        bank = self._bank
+        fmt = bank._synth_format()
+        out = bank._destination
+        for _ in range(self.POOL):
+            player = av.AVAudioPlayerNode.alloc().init()
+            bank.engine.attachNode_(player)
+            bank.engine.connect_to_fromBus_toBus_format_(
+                player, out, 0, out.nextAvailableInputBus(), fmt)
+            self._players.append(player)
+
+    def _pick_player(self):
+        """Reserve a free player (call with ``self._lock`` held)."""
+        busy = set(id(item[0]) for item in self._active.values())
+        for player in self._players:
+            if id(player) in busy:
+                continue
+            try:
+                if not player.isPlaying():
+                    return player
+            except Exception:
+                return player
+        player = self._players[self._idx % len(self._players)]
+        self._idx += 1
+        return player
+
+    def _buffer(self, midi, dur, live):
+        key = (int(midi), bool(live), 0.0 if live else round(float(dur), 2))
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit is not None:
+                self._cache.move_to_end(key)
+        if hit is not None:
+            return hit
+        sig = synthrecipes.render(self.recipe, midi,
+                                  0.0 if live else dur, live)
+        buf = self._bank._pcm_buffer(sig)
+        entry = (buf, len(sig) / float(SR))
+        with self._lock:
+            self._cache[key] = entry
+            self._cache.move_to_end(key)
+            while len(self._cache) > self.CACHE_MAX:
+                self._cache.popitem(last=False)
+        return entry
+
+    def _hard_stop(self, player):
+        try:
+            player.setVolume_(0.0)
+            player.stop()
+        except Exception:
+            pass
+
+    # -- sampler-compatible note API --------------------------------------
+    def prepare_timed(self, midi, dur):
+        """Tell the handle how long a scheduled timed note will gate."""
+        with self._lock:
+            self._gate[int(midi)] = max(0.05, float(dur))
+
+    def startNote_withVelocity_onChannel_(self, midi, vel, channel):
+        midi = int(midi)
+        channel = int(channel)
+        with self._lock:
+            old = self._active.pop((channel, midi), None)
+            gate = self._gate.pop(midi, None) if channel == TIMED_CH else None
+        if old is not None:
+            self._hard_stop(old[0])
+        live = channel == LIVE_CH
+        try:
+            buf, _seconds = self._buffer(midi, gate or 0.5, live)
+            vol = max(0.0, min(1.0, float(vel) / 127.0))
+            with self._lock:
+                # Reserve the player atomically so concurrent notes from the
+                # engine and UI threads never share one.
+                self._ensure_players()
+                player = self._pick_player()
+                self._active[(channel, midi)] = [player, vol]
+            player.setVolume_(vol)
+            if not player.isPlaying():
+                player.play()
+            player.scheduleBuffer_atTime_options_completionHandler_(
+                buf, None, 0, None)
+        except Exception as exc:
+            with self._lock:
+                self._active.pop((channel, midi), None)
+            print("Synth voice %s could not play (%s)." % (self.voice, exc))
+            return
+
+    def stopNote_onChannel_(self, midi, channel):
+        with self._lock:
+            item = self._active.pop((int(channel), int(midi)), None)
+        if item is None:
+            return
+        player = item[0]
+        try:
+            if not player.isPlaying():
+                return
+        except Exception:
+            return
+        self._bank._fade_player(player, item[1])
+
+    def sendController_withValue_onChannel_(self, controller, value,
+                                            channel):
+        controller = int(controller)
+        if controller in (120, 123):        # all sounds off / all notes off
+            self.hard_stop_channel(int(channel))
+
+    def setVolume_(self, value):
+        """Live volume used by the comp-fade ramps; clamped to 0..1."""
+        value = max(0.0, min(1.0, float(value)))
+        with self._lock:
+            items = list(self._active.values())
+        for item in items:
+            try:
+                item[0].setVolume_(value)
+                item[1] = value
+            except Exception:
+                pass
+
+    # -- bulk stops ----------------------------------------------------------
+    def hard_stop_channel(self, channel=None):
+        with self._lock:
+            if channel is None:
+                items = list(self._active.items())
+                self._active.clear()
+            else:
+                items = [(k, v) for k, v in self._active.items()
+                         if k[0] == int(channel)]
+                for k, _v in items:
+                    self._active.pop(k, None)
+        for _key, item in items:
+            self._hard_stop(item[0])
+
+    def hard_stop_all(self):
+        self.hard_stop_channel(None)
+
+    def shutdown(self):
+        self.hard_stop_all()
+        players, self._players = self._players, []
+        for player in players:
+            try:
+                self._bank.engine.detachNode_(player)
+            except Exception:
+                pass
+
+
 class BankSynth:
     """Plays real sampled instruments from the macOS GM sound bank."""
 
@@ -102,6 +281,8 @@ class BankSynth:
         self._plugin_queue = {}
         self._preview_keys = set()
         self._reported_errors = {}
+        self._builtin_units = {}      # voice -> ("dls"|"syn", sampler|handle)
+        self._synth_fmt = None
 
         self.engine = av.AVAudioEngine.alloc().init()
         self._mixer = self.engine.mainMixerNode()
@@ -300,6 +481,123 @@ class BankSynth:
                 return
             self._stop(sampler, midi, channel)
 
+    # ---- built-in instrument catalog (builtin_instruments.py) ----------
+    def _synth_format(self):
+        """Format of rendered synth buffers (probed through the file path)."""
+        if self._synth_fmt is None:
+            probe = self._pcm_buffer(np.zeros(64, dtype=np.float32))
+            self._synth_fmt = probe.format()
+        return self._synth_fmt
+
+    def _pcm_buffer(self, sig):
+        """Wrap rendered audio in an AVAudioPCMBuffer.
+
+        The samples travel through a temporary WAV file and ``AVAudioFile``
+        — the same path the sample drums use.  Writing large float buffers
+        through PyObjC's channel-data views is not safe (the views can
+        expose memory beyond the allocation and corrupt the heap), while
+        CoreAudio's own ``readIntoBuffer`` fill is.
+        """
+        import tempfile
+        import wave
+        frames = int(sig.shape[0])
+        if frames < 1:
+            frames = 1
+            sig = np.zeros(1, dtype=np.float32)
+        pcm = (np.clip(sig, -1.0, 1.0) * 32767.0).astype("<i2")
+        fd, path = tempfile.mkstemp(suffix=".wav", prefix="arranger_")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                writer = wave.open(fh, "wb")
+                writer.setnchannels(1)
+                writer.setsampwidth(2)
+                writer.setframerate(SR)
+                writer.writeframes(pcm.tobytes())
+                writer.close()
+            url = NSURL.fileURLWithPath_(path)
+            audio_file, err = av.AVAudioFile.alloc().initForReading_error_(
+                url, None)
+            if audio_file is None or err is not None:
+                raise RuntimeError("temp wav unreadable (%s)" % err)
+            fmt = audio_file.processingFormat()
+            buf = av.AVAudioPCMBuffer.alloc().initWithPCMFormat_frameCapacity_(
+                fmt, audio_file.length())
+            ok, err = audio_file.readIntoBuffer_error_(buf, None)
+            if not ok or err is not None:
+                raise RuntimeError("temp wav read failed (%s)" % err)
+            return buf
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def _make_builtin_sampler(self):
+        sampler = av.AVAudioUnitSampler.alloc().init()
+        self.engine.attachNode_(sampler)
+        self.engine.connect_to_fromBus_toBus_format_(
+            sampler, self._destination, 0,
+            self._destination.nextAvailableInputBus(), None)
+        return sampler
+
+    def _ensure_builtin_voice(self, voice):
+        """Lazily instantiate one built-in instrument. True when ready."""
+        entry = BUILTIN_BY_KEY.get(voice)
+        if entry is None:
+            return False
+        with self._lock:
+            if voice in self._builtin_units:
+                return True
+        spec = entry[3]
+        if spec[0] == "dls":
+            pair = dls_spec(voice)
+            if pair is None:
+                return False
+            sampler = self._make_builtin_sampler()
+            ok, err = sampler.loadSoundBankInstrumentAtURL_program_bankMSB_bankLSB_error_(
+                self._url, pair[0], DLS_MELODIC_BANK, pair[1], None)
+            if not ok:
+                print("Built-in %s could not load from the sound bank (%s)."
+                      % (voice, err))
+                try:
+                    self.engine.detachNode_(sampler)
+                except Exception:
+                    pass
+                return False
+            unit = sampler
+        else:
+            if spec[1] not in synthrecipes.RECIPES:
+                print("Unknown synth recipe %r for built-in %s."
+                      % (spec[1], voice))
+                return False
+            unit = SynthVoiceHandle(self, voice, spec[1])
+        with self._lock:
+            self._builtin_units[voice] = (spec[0], unit)
+            self._voices[voice] = unit
+            self._live_voices[voice] = unit
+            self._samplers[id(unit)] = unit
+        return True
+
+    def _fade_player(self, player, base_vol, fade_ms=120):
+        """Step-fade one player node, then stop it (click-free key-off)."""
+        steps = 8
+        base_vol = max(0.0, min(1.0, float(base_vol)))
+
+        def run(i):
+            try:
+                if self._closed:
+                    return
+                if i < steps:
+                    player.setVolume_(base_vol * (1.0 - i / float(steps)))
+                    self._later(fade_ms / 1000.0 / steps, run, i + 1)
+                else:
+                    player.setVolume_(0.0)
+                    player.stop()
+            except Exception:
+                pass
+
+        run(0)
+
     def available_instruments(self):
         return self._plugin_catalog.instruments()
 
@@ -308,6 +606,8 @@ class BankSynth:
         return self.available_instruments()
 
     def instrument_ready(self, voice):
+        if voice in BUILTIN_BY_KEY:
+            return self._ensure_builtin_voice(voice)
         with self._lock:
             unit = self._plugin_units.get(voice)
             if unit is None:
@@ -498,6 +798,8 @@ class BankSynth:
         return self._plugin_catalog.is_added(voice) or voice in self._preview_keys
 
     def ensure_instrument(self, voice, preview=False):
+        if voice in BUILTIN_BY_KEY:
+            return self._ensure_builtin_voice(voice)
         if is_vst_key(voice):
             return self._ensure_vst(voice, preview=preview)
         with self._lock:
@@ -568,6 +870,16 @@ class BankSynth:
 
     def preview_note(self, voice, midi=60, dur=0.45, vel=0.75):
         """Play a short test note on an added or previewed plugin."""
+        if voice in BUILTIN_BY_KEY:
+            if not self._ensure_builtin_voice(voice):
+                return False
+            sampler = self._voices.get(voice)
+            if sampler is None:
+                return False
+            if isinstance(sampler, SynthVoiceHandle):
+                sampler.prepare_timed(midi, dur)
+            self._play(sampler, voice, midi, dur, vel)
+            return True
         if not self._is_active_plugin(voice):
             self.ensure_instrument(voice, preview=True)
         sampler = self._plugin_units.get(voice)
@@ -596,20 +908,29 @@ class BankSynth:
             return
         sampler = self._voices.get(voice)
         if sampler is None:
-            if self._plugin_catalog.description(voice) is None:
+            if voice in BUILTIN_BY_KEY:
+                if not self._ensure_builtin_voice(voice):
+                    return
+                sampler = self._voices.get(voice)
+                if sampler is None:
+                    return
+                if isinstance(sampler, SynthVoiceHandle):
+                    sampler.prepare_timed(midi, dur)
+            elif self._plugin_catalog.description(voice) is None:
                 return
-            if not self.ensure_instrument(voice):
-                self._queue_plugin_event(
-                    voice,
-                    "timed",
-                    midi,
-                    dur,
-                    vel,
-                )
-                return
-            sampler = self._plugin_units.get(voice)
-            if sampler is None:
-                return
+            else:
+                if not self.ensure_instrument(voice):
+                    self._queue_plugin_event(
+                        voice,
+                        "timed",
+                        midi,
+                        dur,
+                        vel,
+                    )
+                    return
+                sampler = self._plugin_units.get(voice)
+                if sampler is None:
+                    return
         self._play(sampler, voice, midi, dur, vel)
 
     def stop_timed(self, voice=None):
@@ -638,14 +959,21 @@ class BankSynth:
             return
         sampler = self._live_voices.get(voice)
         if sampler is None:
-            if self._plugin_catalog.description(voice) is None:
+            if voice in BUILTIN_BY_KEY:
+                if not self._ensure_builtin_voice(voice):
+                    return
+                sampler = self._live_voices.get(voice)
+                if sampler is None:
+                    return
+            elif self._plugin_catalog.description(voice) is None:
                 return
-            if not self.ensure_instrument(voice):
-                self._queue_plugin_event(voice, "live", midi, 0.0, vel)
-                return
-            sampler = self._plugin_units.get(voice)
-            if sampler is None:
-                return
+            else:
+                if not self.ensure_instrument(voice):
+                    self._queue_plugin_event(voice, "live", midi, 0.0, vel)
+                    return
+                sampler = self._plugin_units.get(voice)
+                if sampler is None:
+                    return
         key = (int(midi), int(layer))
         with self._lock:
             if key in self._live or key in self._live_tails:
@@ -961,6 +1289,14 @@ class BankSynth:
 
     def _release_tail(self, voice=None):
         """Natural release of a voice, without the sustain knob."""
+        if voice is not None:
+            entry = BUILTIN_BY_KEY.get(voice)
+            if entry is not None:
+                if entry[3][0] == "syn":
+                    # The rendered buffer already contains this exact tail,
+                    # so the scheduled stop lands after the note is over.
+                    return synthrecipes.baked_tail(entry[3][1])
+                return BUILTIN_RELEASE.get(entry[2], 0.15)
         return RELEASE.get(voice, 0.1)
 
     def fade_voice(self, voice, delay, duration,
@@ -1042,6 +1378,9 @@ class BankSynth:
                     pass
                 self._recording = False
             self.all_notes_off()
+            for _kind, unit in list(self._builtin_units.values()):
+                if isinstance(unit, SynthVoiceHandle):
+                    unit.shutdown()
             for unit in list(self._plugin_units.values()):
                 if isinstance(unit, VstInstrument):
                     unit.close()
