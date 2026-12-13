@@ -1,5 +1,7 @@
 # Arranger Keyboard
 
+**[Release Notes](RELEASE_NOTES.md)** | **[Tutorial](TUTORIAL.md)** | **[License](#license)**
+
 A macOS arranger-keyboard workstation built with Python, Pygame and Apple's General MIDI sound bank. Play arranger styles live with chords, or edit every part of a style in a full-screen editor.
 
 ![Arranger Keyboard main window](assets/screenshot-app.png)
