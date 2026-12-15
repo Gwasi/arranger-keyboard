@@ -11,6 +11,60 @@ from voices import (BUILTIN_CATEGORIES, CATEGORIES, CATEGORY_LABELS,
                     DEFAULT_CATEGORY, category_label)
 
 NOTE_TRACKS = ("melody", "melody2", "phrase")
+# Per-style track levels adjusted in the style editor.  BASS mirrors the
+# 0-200% range the per-note volumes use; the other tracks stay at 0-100%.
+NOTE_VOL_TRACKS = NOTE_TRACKS + ("bass",)
+NOTE_VOL_MAX = {"bass": 2.0}
+# Per-track FX strip shown under the piano roll (one strip per tab).
+TRACK_FX_PARTS = ("bass",) + NOTE_TRACKS
+TRACK_FX_DEFAULTS = {"reverse": 0, "echo": 0, "times": 1, "room": 0,
+                     "attack": 0, "release": 50}
+# field -> (min, max, step)
+TRACK_FX_RANGE = {"reverse": (0.0, 200.0, 5.0),
+                  "echo": (0.0, 100.0, 5.0), "times": (1.0, 8.0, 1.0),
+                  "room": (0.0, 100.0, 5.0), "attack": (0.0, 100.0, 5.0),
+                  "release": (0.0, 100.0, 5.0)}
+# Per-track 3-band EQ (Hi/Mid/Low) shown as vertical sliders left of the roll.
+TRACK_EQ_BANDS = ("low", "mid", "high")
+TRACK_EQ_RANGE = (-12.0, 12.0, 1.0)
+
+
+def normalize_track_eq(raw):
+    """Clamp a style's ``track_eq`` mapping to valid per-band gains."""
+    out = {}
+    raw = raw if isinstance(raw, dict) else {}
+    lo, hi, _step = TRACK_EQ_RANGE
+    for part in TRACK_FX_PARTS:
+        eq = raw.get(part)
+        eq = eq if isinstance(eq, dict) else {}
+        clean = {}
+        for band in TRACK_EQ_BANDS:
+            try:
+                value = max(lo, min(hi, float(eq.get(band, 0.0))))
+            except (TypeError, ValueError):
+                value = 0.0
+            clean[band] = round(value, 1)
+        out[part] = clean
+    return out
+
+
+def normalize_track_fx(raw):
+    """Clamp a style's ``track_fx`` mapping to valid per-track FX values."""
+    out = {}
+    raw = raw if isinstance(raw, dict) else {}
+    for part in TRACK_FX_PARTS:
+        fx = raw.get(part)
+        fx = fx if isinstance(fx, dict) else {}
+        clean = {}
+        for field, (lo, hi, _step) in TRACK_FX_RANGE.items():
+            try:
+                value = max(lo, min(hi, float(fx.get(field,
+                                                    TRACK_FX_DEFAULTS[field]))))
+            except (TypeError, ValueError):
+                value = TRACK_FX_DEFAULTS[field]
+            clean[field] = int(round(value))
+        out[part] = clean
+    return out
 
 
 class Engine:
@@ -20,6 +74,7 @@ class Engine:
         self.style_index = 0
         self._custom_style = None
         self.tempo = STYLES[0]["bpm"]
+        self._sync_tempo()
         self.melody_voice = "piano"
         self.melody_voice2 = "strings"
         self.voice_choices = []
@@ -30,7 +85,8 @@ class Engine:
         self.balance = 50
         self.melody_volume = 1.0
         self.melody_volume2 = 0.0
-        self.note_vols = dict((track, 1.0) for track in NOTE_TRACKS)
+        self.note_vols = dict((track, 1.0) for track in NOTE_VOL_TRACKS)
+        self._last_part_note = {}     # part -> (t, offset, voice, vel, mult)
         self.comp_volume = 1.0
         self.pad_volume = 1.0
         self.bass_volume = 1.0
@@ -50,6 +106,7 @@ class Engine:
         self.crash_next = True
         self.chord = None               # (root pc, type)
         self.held = set()
+        self._held_seq = []           # chord keys in press order
         self.active = {}                # sustained style parts
         self.running = False
         self.next_t = 0.0
@@ -127,6 +184,7 @@ class Engine:
 
     def detect(self, notes):
         a = sorted(notes)
+        ordered = list(notes) if isinstance(notes, (list, tuple)) else a
         n = len(a)
         if n == 0:
             return None
@@ -160,12 +218,17 @@ class Engine:
 
         # 2) Fingered chord matching for 3+ keys (triads, 7ths, sus, dim, aug, 6th)
         if n >= 3:
-            pcs = sorted({k % 12 for k in a})
-            for cand_root in [k % 12 for k in a]:
-                rel = tuple(sorted((p - cand_root) % 12 for p in pcs))
-                for name, (_, iv) in CHORD_TYPES.items():
-                    if tuple(iv) == rel:
-                        return (cand_root, name)
+            matched = self._match_fingered(a)
+            if matched:
+                return matched
+            if n > 3:
+                # Rushed chord switches: the held set can briefly mix the
+                # old and the new chord.  Prefer the most recently played
+                # notes so the new chord wins as soon as it is complete.
+                for k in range(n - 1, 2, -1):
+                    matched = self._match_fingered(ordered[-k:])
+                    if matched:
+                        return matched
 
         # 3) Two-key interval detection (root on left + interval on right)
         if n == 2:
@@ -180,6 +243,17 @@ class Engine:
         wk = any((k % 12) not in BLACK_PCS for k in lower)
         t = "m7" if (bk and wk) else "m" if bk else "7" if wk else "M"
         return (root % 12, t)
+
+    @staticmethod
+    def _match_fingered(notes):
+        """Exact chord-type match over a set of held notes, or None."""
+        pcs = sorted({k % 12 for k in notes})
+        for cand_root in [k % 12 for k in notes]:
+            rel = tuple(sorted((p - cand_root) % 12 for p in pcs))
+            for name, (_, iv) in CHORD_TYPES.items():
+                if tuple(iv) == rel:
+                    return (cand_root, name)
+        return None
 
     def chord_label(self):
         """Display the chord family as played (C, Cm, C7 ...).
@@ -198,7 +272,8 @@ class Engine:
             if KEY_LOW <= midi < SPLIT and self.acmp:
                 old = self.chord
                 self.held.add(midi)
-                self.chord = self.detect(self.held)
+                self._held_seq.append(midi)
+                self.chord = self.detect(self._held_seq)
                 if old != self.chord:
                     self._revoice()
                 if self.waiting:
@@ -231,6 +306,8 @@ class Engine:
         """Key released: the sustain knob controls how long it keeps ringing."""
         with self.lock:
             self.held.discard(midi)
+            if midi in self._held_seq:
+                self._held_seq.remove(midi)
             outs = self.live.pop(midi, None)
             if outs is not None:
                 for out, layer in outs:
@@ -343,6 +420,7 @@ class Engine:
             if self.running:
                 self.crash_next = True
             self.tempo = STYLES[index]["bpm"]
+            self._sync_tempo()
             if self.step >= STYLES[index]["len"]:
                 self.step = 0
             self._apply_drum_set()
@@ -420,6 +498,7 @@ class Engine:
             if self.running:
                 self.crash_next = True
             self.tempo = style_dict.get("bpm", 120)
+            self._sync_tempo()
             if self.step >= style_dict.get("len", 16):
                 self.step = 0
             self._apply_drum_set()
@@ -464,6 +543,7 @@ class Engine:
                                                             self.style.get("bpm", self.tempo)))))
             except (TypeError, ValueError):
                 self.tempo = self.style.get("bpm", 120)
+            self._sync_tempo()
 
             voice = data.get("voice")
             if voice in self.voice_labels:
@@ -511,6 +591,7 @@ class Engine:
     def set_tempo(self, value):
         with self.lock:
             self.tempo = max(50, min(200, int(round(value))))
+            self._sync_tempo()
 
     def set_voice(self, voice, slot=1):
         with self.lock:
@@ -545,19 +626,51 @@ class Engine:
                 self.melody_volume = value
 
     def set_note_track_volume(self, track, value):
-        if track not in NOTE_TRACKS:
+        if track not in NOTE_VOL_TRACKS:
             return
+        cap = NOTE_VOL_MAX.get(track, 1.0)
         with self.lock:
-            self.note_vols[track] = max(0.0, min(1.0, float(value)))
+            self.note_vols[track] = max(0.0, min(cap, float(value)))
 
     def _apply_note_vols(self):
         raw = self.style.get("note_vols") or {}
-        for track in NOTE_TRACKS:
+        for track in NOTE_VOL_TRACKS:
+            cap = NOTE_VOL_MAX.get(track, 1.0)
             try:
-                value = max(0.0, min(1.0, float(raw.get(track, 1.0))))
+                value = max(0.0, min(cap, float(raw.get(track, 1.0))))
             except (TypeError, ValueError):
                 value = 1.0
             self.note_vols[track] = value
+        self._apply_track_fx()
+
+    def _apply_track_fx(self):
+        """Push the style's per-track FX strip and EQ to the synth."""
+        fx_setter = getattr(self.synth, "set_track_fx", None)
+        eq_setter = getattr(self.synth, "set_track_eq", None)
+        fx_map = normalize_track_fx(self.style.get("track_fx"))
+        eq_map = normalize_track_eq(self.style.get("track_eq"))
+        for part in TRACK_FX_PARTS:
+            try:
+                if fx_setter is not None:
+                    fx_setter(part, fx_map[part])
+                if eq_setter is not None:
+                    eq_setter(part, eq_map[part])
+            except Exception:
+                pass
+
+    def _sync_tempo(self):
+        """Keep tempo-synced effects (echo delay time) in step."""
+        setter = getattr(self.synth, "set_tempo", None)
+        if setter is None:
+            return
+        try:
+            setter(self.tempo)
+        except Exception:
+            pass
+
+    def _bass_level(self):
+        """Mixer bass level times the style's per-track bass level."""
+        return self.bass_volume * self.note_vols.get("bass", 1.0)
 
     def set_comp_volume(self, value):
         with self.lock:
@@ -727,7 +840,12 @@ class Engine:
                 self.active.pop(part, None)
                 continue
             jobs.append((part, dict(item), remaining))
+        job_parts = set(p for p, _item, _rem in jobs)
         if not jobs:
+            # Nothing sustaining: re-strike the melody tracks' most recent
+            # notes so a chord change is audible in the melody right away
+            # instead of waiting for the next composed grid note.
+            self._revoice_last_notes(now, job_parts)
             return
         stop_timed = getattr(self.synth, "stop_timed", None)
         if stop_timed is not None:
@@ -737,12 +855,12 @@ class Engine:
             if part == "bass":
                 offset = item["offset"]
                 if isinstance(offset, int) and offset >= 24:
-                    self._play_bass_midi(offset, remaining, vel=item["vel"], vol_mult=self.bass_volume)
+                    self._play_bass_midi(offset, remaining, vel=item["vel"], vol_mult=self._bass_level())
                 else:
-                    self._bass(self.chord, offset, remaining, item["vel"], vol_mult=self.bass_volume)
+                    self._bass(self.chord, offset, remaining, item["vel"], vol_mult=self._bass_level())
             elif part in NOTE_TRACKS:
                 self._play_note_track(item["offset"], remaining, item["voice"],
-                                      item["vel"],
+                                      item["vel"], part=part,
                                       vol_mult=(self.comp_volume
                                                 * self.note_vols[part]))
             else:
@@ -751,6 +869,104 @@ class Engine:
                            item["vel"], vol_mult=vol_mult)
             item["end_t"] = now + remaining
             self.active[part] = item
+        self._revoice_last_notes(now, job_parts)
+
+    def _part_gap_secs(self):
+        """Longest silence (seconds) between note starts per accompaniment
+        part in the currently selected pattern (section-aware).
+
+        Used to size the chord-change re-strike window per part: a style
+        whose phrase line or ending rests for several seconds would
+        otherwise fall outside any fixed window and wait for its next
+        composed grid note -- the "delayed part" issue that survived the
+        tempo-scaled window in slow-tempo endings and sparse user styles.
+        """
+        S = self.style
+        try:
+            L = int(S.get("len", 16))
+        except (TypeError, ValueError):
+            L = 16
+        P = dict(S)
+        if self.sec == "B" and isinstance(S.get("B"), dict):
+            P.update(S["B"])
+        elif self.sec == "I":
+            P = {**S, **(S.get("intro") or {})}
+        elif self.sec == "E":
+            ending = S.get("ending") or {}
+            if ending:
+                P = {**S, **ending}
+        sp = 60.0 / max(30.0, self.tempo) / 4.0
+
+        def gap(starts):
+            starts = sorted(set(int(x) % L for x in starts))
+            if not starts:
+                return None
+            if len(starts) == 1:
+                return L * sp
+            ds = [starts[i + 1] - starts[i]
+                  for i in range(len(starts) - 1)]
+            ds.append(L - starts[-1] + starts[0])
+            return max(ds) * sp
+
+        out = {"bass": gap([e[0] for e in P.get("bass", ())
+                            if isinstance(e, (list, tuple)) and e
+                            and isinstance(e[0], int)]),
+               "comp": gap([i for i, ch in enumerate(P.get("comp") or "")
+                            if ch == "x"])}
+        for track in NOTE_TRACKS:
+            out[track] = gap([e[0] for e in P.get(track, ())
+                              if isinstance(e, (list, tuple)) and e
+                              and isinstance(e[0], int)])
+        return out
+
+    def _revoice_last_notes(self, now, job_parts=()):
+        """Chord-change re-strikes so every part follows the new chord now."""
+        # Tempo-scaled eligibility windows instead of a fixed wall-clock
+        # cap: a part stays eligible for a whole bar (phrase-driven note
+        # tracks) or two bars (chord-driven bass/comp), clamped so very
+        # slow or very fast tempos behave the same.  On top of that each
+        # part's own pattern gap widens its window, so sparse lines and
+        # slow-tempo endings follow chord changes like dense styles do.
+        bar = 4 * 60.0 / max(30.0, self.tempo)
+        sp = bar / 4.0
+        windows = {"bass": min(8.0, max(2.0, 2 * bar)),
+                   "comp": min(8.0, max(2.0, 2 * bar))}
+        gaps = self._part_gap_secs()
+        for part in ("bass", "comp") + NOTE_TRACKS:
+            if part in job_parts:
+                continue
+            last = self._last_part_note.get(part)
+            if not last:
+                continue
+            limit = windows.get(part, min(4.0, max(1.5, bar)))
+            gap = gaps.get(part)
+            if gap is not None:
+                limit = min(12.0, max(limit, gap + sp))
+            if now - last[0] > limit:
+                continue
+            kind = last[1]
+            if kind == "track":
+                _t0, _k, offset, voice, vel, vol_mult = last
+                self._play_note_track(offset, 0.25, voice, vel * 0.85,
+                                      vol_mult, part=part)
+                self._mark_active(part, voice, offset, vel * 0.85, 0.25)
+            elif kind == "bass":
+                _t0, _k, offset, vel, vol_mult = last
+                self._bass(self.chord, offset, 0.3, vel * 0.85,
+                           vol_mult=vol_mult)
+                self._mark_active("bass", self._bass_voice(), offset,
+                                  vel * 0.85, 0.3)
+            elif kind == "bassmidi":
+                _t0, _k, midi, vel, vol_mult = last
+                self._play_bass_midi(midi, 0.3, vel=vel * 0.85,
+                                     vol_mult=vol_mult)
+                self._mark_active("bass", self._bass_voice(), midi,
+                                  vel * 0.85, 0.3)
+            else:  # comp
+                _t0, _k, voice, vel = last
+                self._comp(self.chord, 0.3, voice, vel * 0.85,
+                           vol_mult=self.comp_volume)
+                self._mark_active("comp", voice, 0, vel * 0.85, 0.3)
 
     def _silence_active(self):
         voices = {item["voice"] for item in self.active.values()}
@@ -795,7 +1011,7 @@ class Engine:
                 if self.acmp and self.chord:
                     bdur = sp * L * 0.8
                     cdur = sp * L * 0.9
-                    self._bass(self.chord, 0, bdur, vol_mult=self.bass_volume)
+                    self._bass(self.chord, 0, bdur, vol_mult=self._bass_level())
                     self._comp(self.chord, cdur, vol_mult=self.comp_volume)
                     self._mark_active("bass", self._bass_voice(), 0, 0.5, bdur)
                     self._mark_active("comp", self.style["comp_voice"], 0, self.style.get("comp_vel", 0.14), cdur)
@@ -895,12 +1111,12 @@ class Engine:
                 if midi_note is not None:
                     self._play_bass_midi(midi_note, bdur, fade_in, fade_out,
                                          vel=bass_vel,
-                                         vol_mult=self.bass_volume)
+                                         vol_mult=self._bass_level())
                     self._mark_active("bass", self._bass_voice(), midi_note,
                                       bass_vel, bdur)
                 else:
                     self._bass(self.chord, offset, bdur, vel=bass_vel,
-                               vol_mult=self.bass_volume)
+                               vol_mult=self._bass_level())
                     self._mark_active("bass", self._bass_voice(), offset,
                                       bass_vel, bdur)
             if self._on(P.get("comp"), s):
@@ -919,7 +1135,8 @@ class Engine:
                 voice = P.get("pad_voice", S.get("pad_voice", "strings"))
                 dur = P.get("pad_len", S.get("pad_len", S["comp_len"])) * sp
                 vel = P.get("pad_vel", S.get("pad_vel", 0.09))
-                self._comp(self.chord, dur, voice, vel, vol_mult=self.pad_volume)
+                self._comp(self.chord, dur, voice, vel,
+                           vol_mult=self.pad_volume, tag="pad")
                 self._mark_active("pad", voice, 0, vel, dur)
             for track in NOTE_TRACKS:
                 voice = P.get(track + "_voice",
@@ -935,6 +1152,7 @@ class Engine:
                     note_vel = self._note_velocity(entry)
                     play_vel = vel * note_vel
                     self._play_note_track(note, ndur, voice, play_vel,
+                                          part=track,
                                           vol_mult=(self.comp_volume
                                                     * self.note_vols[track]))
                     self._mark_active(track, voice, note, play_vel, ndur)
@@ -993,7 +1211,10 @@ class Engine:
             # Assume fade steps are in 16th notes
             fade_factor = 1.0 - 0.3 * (fade_in + fade_out) / max(1, (dur * 4 * self.tempo / 60)) if dur > 0 else 1.0
             vel = max(0.05, min(1.0, vel * max(0.3, fade_factor)))
-        self.synth.play(self._bass_voice(), midi_note, max(0.05, dur), vel)
+        self.synth.play(self._bass_voice(), midi_note, max(0.05, dur), vel,
+                        part="bass")
+        self._last_part_note["bass"] = (time.perf_counter(), "bassmidi",
+                                        midi_note, vel, vol_mult)
 
     def _bass(self, chord, offset, dur, vel=0.5, vol_mult=1.0):
         root, typ = chord
@@ -1005,7 +1226,11 @@ class Engine:
             out_vel = self._gain_velocity(vel, gain) * vol_mult
             if out_vel > 0.0:
                 self.synth.play(
-                    self._bass_voice(), midi, max(0.05, dur), out_vel)
+                    self._bass_voice(), midi, max(0.05, dur), out_vel,
+                    part="bass")
+                self._last_part_note["bass"] = (time.perf_counter(),
+                                                "bass", offset, vel,
+                                                vol_mult)
 
     @staticmethod
     def _note_velocity(entry):
@@ -1017,7 +1242,7 @@ class Engine:
             return 1.0
 
     def _play_note_track(self, midi_note, dur, voice="piano", vel=0.22,
-                         vol_mult=1.0):
+                         vol_mult=1.0, part=None):
         """Play a style note written in C (C2 = 36) against the current chord."""
         gain = self._style_gain()
         if gain <= 0.0 or vol_mult <= 0.0 or float(vel) <= 0.0:
@@ -1028,7 +1253,11 @@ class Engine:
         note += self.transpose
         out_vel = self._gain_velocity(vel, gain) * vol_mult
         if out_vel > 0.0:
-            self.synth.play(voice, note, max(0.05, dur), out_vel)
+            self.synth.play(voice, note, max(0.05, dur), out_vel, part=part)
+            if part in NOTE_TRACKS:
+                self._last_part_note[part] = (time.perf_counter(),
+                                              "track", midi_note, voice,
+                                              vel, vol_mult)
 
     def _piano_note(self, chord, degree, dur, voice="piano", vel=0.22):
         root, typ = chord
@@ -1042,7 +1271,8 @@ class Engine:
             if out_vel > 0.0:
                 self.synth.play(voice, midi, max(0.05, dur), out_vel)
 
-    def _comp(self, chord, dur, voice=None, vel=0.14, vol_mult=1.0):
+    def _comp(self, chord, dur, voice=None, vel=0.14, vol_mult=1.0,
+              tag="comp"):
         root, typ = chord
         gain = self._style_gain()
         if gain <= 0.0 or vol_mult <= 0.0:
@@ -1054,6 +1284,9 @@ class Engine:
         for iv in CHORD_TYPES[typ][1]:
             midi = 55 + ((root + iv - 55) % 12) + self.transpose
             self.synth.play(voice, midi, max(0.05, dur), vel)
+        if tag == "comp":
+            self._last_part_note["comp"] = (time.perf_counter(),
+                                            "comp", voice, vel)
 
     def shutdown(self):
         self.alive = False

@@ -17,7 +17,9 @@ from core import (APP_H, APP_W, BLACK_PCS, COL_ACCENT, COL_EDGE, COL_LCD_TX,
                   COL_TX, KEY_HIGH, KEY_LOW, KEYMAP, NOTE_NAMES, SPLIT,
                   STYLES, load_user_styles, save_user_styles)
 from drumsets import DEFAULT_DRUM_SET, recommend_set
-from engine import Engine, NOTE_TRACKS
+from engine import (Engine, NOTE_TRACKS, NOTE_VOL_MAX, NOTE_VOL_TRACKS,
+                    normalize_track_eq, normalize_track_fx)
+from knobwidget import Knob
 from filedialog import open_style_file
 from keybindings import (BINDABLE, action_for, load_bindings, save_bindings)
 from recorder import PerformanceRecorder
@@ -234,96 +236,6 @@ class NumericField:
     def set_value(self, value):
         value = int(round(value))
         self.value = max(self.lo, min(self.hi, value))
-
-
-class Knob:
-    """A rotary control driven by vertical dragging or the mouse wheel."""
-
-    def __init__(self, app, center, label, lo, hi, value, command,
-                 fmt=None):
-        self.app = app
-        self.cx, self.cy = center
-        self.label = label
-        self.lo, self.hi = lo, hi
-        self.value = int(round(value))
-        self.command = command
-        self.fmt = fmt or (lambda v: str(int(v)))
-        self.rect = pygame.Rect(self.cx - 30, self.cy - 20, 60, 58)
-        self.hover = False
-        self.dragging = False
-        self.start_y = 0
-        self.start_value = self.value
-
-    def set_value(self, value, notify=False):
-        value = max(self.lo, min(self.hi, int(round(value))))
-        changed = value != self.value
-        self.value = value
-        if notify and changed:
-            self.command(value)
-        return changed
-
-    def begin_drag(self, pos):
-        self.dragging = True
-        self.start_y = pos[1]
-        self.start_value = self.value
-
-    def drag_to(self, pos):
-        span = self.hi - self.lo
-        delta = (self.start_y - pos[1]) / 170.0 * span
-        if pygame.key.get_mods() & pygame.KMOD_SHIFT:
-            delta *= 0.25
-        self.set_value(self.start_value + delta, notify=True)
-
-    def nudge(self, direction):
-        step = max(1, int(round((self.hi - self.lo) / 40.0)))
-        self.set_value(self.value + direction * step, notify=True)
-
-    def draw(self, sc):
-        t = (self.value - self.lo) / float(self.hi - self.lo)
-        active = self.hover or self.dragging
-        cx, cy = self.cx, self.cy
-        ticks = 13
-        for i in range(ticks):
-            f = i / float(ticks - 1)
-            ang = math.radians(135.0 + 270.0 * f)
-            inner = 20.0
-            outer = 24.0 if f <= t + 0.001 else 22.0
-            x1 = cx + math.cos(ang) * inner
-            y1 = cy + math.sin(ang) * inner
-            x2 = cx + math.cos(ang) * outer
-            y2 = cy + math.sin(ang) * outer
-            color = ("#7fe4ff" if f <= t + 0.001 else "#2b3a48")
-            if active and f > t:
-                color = "#3b4d5f"
-            pygame.draw.line(sc, color, (x1, y1), (x2, y2), 2)
-
-        # Drop shadow under rotary knob
-        pygame.draw.circle(sc, "#080b0f", (cx + 1, cy + 4), 19)
-        pygame.draw.circle(sc, "#0a0e14", (cx, cy), 19)
-        pygame.draw.circle(sc, "#6a778c" if active else "#434d5d",
-                           (cx, cy), 18, 1)
-        pygame.draw.circle(sc, "#343d4b", (cx, cy), 17)
-        pygame.draw.circle(sc, "#242b36", (cx, cy), 15)
-        pygame.draw.circle(sc, "#1b212b", (cx, cy), 12)
-        pygame.draw.arc(sc, "#6e7b90" if active else "#4f596b",
-                        (cx - 16, cy - 16, 32, 32), math.radians(25),
-                        math.radians(155), 1)
-        pygame.draw.circle(sc, "#343d4b", (cx, cy), 10, 1)
-
-        ang = math.radians(135.0 + 270.0 * t)
-        x1 = cx + math.cos(ang) * 4
-        y1 = cy + math.sin(ang) * 4
-        x2 = cx + math.cos(ang) * 14
-        y2 = cy + math.sin(ang) * 14
-        pygame.draw.line(sc, "#8be9ff", (x1, y1), (x2, y2), 3)
-        pygame.draw.circle(sc, "#dff9ff", (int(x2), int(y2)), 2)
-
-        label_color = "#8fb8ca" if active else "#5f8fa5"
-        value_color = "#8be9ff" if active else "#6fc9e6"
-        self.app.text(self.label, 8, label_color, True, (cx, cy + 22),
-                      center=True)
-        self.app.text(self.fmt(self.value), 10, value_color, True,
-                      (cx, cy + 34), center=True)
 
 
 class App:
@@ -1635,7 +1547,7 @@ class App:
         "rim", "hat", "open", "crash", "comp", "bass", "B", "intro", "fill",
         "ending", "bass_voice", "intro_bars", "ending_bars", "fill_len",
         "drum_vols", "drum_kit", "drum_samples", "drum_sources",
-        "note_vols",
+        "note_vols", "track_fx", "track_eq",
         "snare_vel", "rim_vel",
         "melody_voice", "melody2_voice", "phrase_voice",
         "melody_vel", "melody2_vel", "phrase_vel",
@@ -1758,13 +1670,16 @@ class App:
 
         raw_note_vols = style.get("note_vols") or {}
         note_vols = {}
-        for track in NOTE_TRACKS:
+        for track in NOTE_VOL_TRACKS:
             val = raw_note_vols.get(track, style.get(track + "_vol", 1.0))
+            cap = NOTE_VOL_MAX.get(track, 1.0)
             try:
-                val = max(0.0, min(1.0, float(val)))
+                val = max(0.0, min(cap, float(val)))
             except (TypeError, ValueError):
                 val = 1.0
             note_vols[track] = round(val, 2)
+        track_fx = normalize_track_fx(style.get("track_fx"))
+        track_eq = normalize_track_eq(style.get("track_eq"))
 
         data = {
             "name": name,
@@ -1781,6 +1696,8 @@ class App:
             "fill_len": style.get("fill_len", 4),
             "drum_vols": drum_vols,
             "note_vols": note_vols,
+            "track_fx": track_fx,
+            "track_eq": track_eq,
             "drum_kit": style.get("drum_kit") or recommend_set(name),
             "drum_samples": dict(style.get("drum_samples") or {}),
             "drum_sources": dict(style.get("drum_sources") or {}),
@@ -1819,12 +1736,15 @@ class App:
             drum_vols[dk] = round(v, 2)
         raw_note_vols = ed.get("note_vols") or {}
         note_vols = {}
-        for track in NOTE_TRACKS:
+        for track in NOTE_VOL_TRACKS:
+            cap = NOTE_VOL_MAX.get(track, 1.0)
             try:
-                v = max(0.0, min(1.0, float(raw_note_vols.get(track, 1.0))))
+                v = max(0.0, min(cap, float(raw_note_vols.get(track, 1.0))))
             except (TypeError, ValueError):
                 v = 1.0
             note_vols[track] = round(v, 2)
+        track_fx = normalize_track_fx(ed.get("track_fx"))
+        track_eq = normalize_track_eq(ed.get("track_eq"))
         style.update({
             "name": ed.get("name", "Untitled"),
             "bpm": ed.get("bpm", 120),
@@ -1844,6 +1764,8 @@ class App:
             "phrase_voice": ed.get("phrase_voice", "strings"),
             "drum_vols": drum_vols,
             "note_vols": note_vols,
+            "track_fx": track_fx,
+            "track_eq": track_eq,
             "drum_kit": ed.get("drum_kit", DEFAULT_DRUM_SET),
             "drum_samples": dict(ed.get("drum_samples") or {}),
             "drum_sources": dict(ed.get("drum_sources") or {}),

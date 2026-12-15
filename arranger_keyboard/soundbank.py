@@ -16,6 +16,8 @@ from builtin_instruments import (BUILTIN_BY_KEY, BUILTIN_RELEASE,
 from core import SR, drumkit_path, sample_path
 from drumsets import (BASE_KITS, DEFAULT_DRUM_SET, DRUM_SOURCE_NOTES,
                       SF2_FILES, resolve_set)
+from engine import (TRACK_EQ_BANDS, TRACK_EQ_RANGE, TRACK_FX_DEFAULTS,
+                    TRACK_FX_RANGE)
 import numpy as np
 from plugins import PluginCatalog
 import synthrecipes
@@ -97,10 +99,12 @@ class SynthVoiceHandle:
     POOL = 12
     CACHE_MAX = 48
 
-    def __init__(self, bank, voice, recipe):
+    def __init__(self, bank, voice, recipe, fx=None, part=None):
         self._bank = bank
         self.voice = voice
         self.recipe = recipe
+        self.fx = dict(fx or {})
+        self.part = part
         self._players = []
         self._cache = OrderedDict()      # key -> (buffer, seconds)
         self._active = {}                # (channel, midi) -> [player, vol]
@@ -116,6 +120,10 @@ class SynthVoiceHandle:
         bank = self._bank
         fmt = bank._synth_format()
         out = bank._destination
+        if self.part is not None:
+            chain = bank._part_chains.get(self.part)
+            if chain is not None:
+                out = chain["input"]
         for _ in range(self.POOL):
             player = av.AVAudioPlayerNode.alloc().init()
             bank.engine.attachNode_(player)
@@ -139,7 +147,12 @@ class SynthVoiceHandle:
         return player
 
     def _buffer(self, midi, dur, live):
-        key = (int(midi), bool(live), 0.0 if live else round(float(dur), 2))
+        # fx must be part of the cache key: otherwise moving a strip knob
+        # (reverse/attack/release) keeps playing stale renders of the note.
+        fx_key = tuple(sorted((k, round(float(v), 1))
+                              for k, v in (self.fx or {}).items()))
+        key = (int(midi), bool(live), 0.0 if live else round(float(dur), 2),
+               fx_key)
         with self._lock:
             hit = self._cache.get(key)
             if hit is not None:
@@ -147,7 +160,7 @@ class SynthVoiceHandle:
         if hit is not None:
             return hit
         sig = synthrecipes.render(self.recipe, midi,
-                                  0.0 if live else dur, live)
+                                  0.0 if live else dur, live, fx=self.fx)
         buf = self._bank._pcm_buffer(sig)
         entry = (buf, len(sig) / float(SR))
         with self._lock:
@@ -283,6 +296,12 @@ class BankSynth:
         self._reported_errors = {}
         self._builtin_units = {}      # voice -> ("dls"|"syn", sampler|handle)
         self._synth_fmt = None
+        self._track_fx = {}           # part -> normalized per-track FX dict
+        self._track_eq = {}           # part -> {"low","mid","high"} dB gains
+        self._part_chains = {}        # part -> FX chain (EQ+delay+reverb)
+        self._fx_units = {}           # (voice, part) -> dedicated unit
+        self._tempo_bpm = 120.0
+        self._tap_rate = SR
 
         self.engine = av.AVAudioEngine.alloc().init()
         self._mixer = self.engine.mainMixerNode()
@@ -459,14 +478,14 @@ class BankSynth:
         except Exception:
             pass
 
-    def _play(self, sampler, voice, midi, dur, vel):
+    def _play(self, sampler, voice, midi, dur, vel, part=None):
         with self._lock:
             self._seq += 1
             token = self._seq
             key = (id(sampler), TIMED_CH, int(midi))
             self._tokens[key] = token
             self._start(sampler, midi, vel, TIMED_CH)
-        self._later(dur + self._release_tail(voice),
+        self._later(dur + self._release_tail(voice, part),
                     self._timed_stop, sampler, midi, key, token, TIMED_CH)
 
     def _timed_stop(self, sampler, midi, key, token, channel=TIMED_CH,
@@ -532,12 +551,16 @@ class BankSynth:
             except OSError:
                 pass
 
-    def _make_builtin_sampler(self):
+    def _make_builtin_sampler(self, part=None):
         sampler = av.AVAudioUnitSampler.alloc().init()
         self.engine.attachNode_(sampler)
+        out = self._destination
+        if part is not None:
+            chain = self._part_chains.get(part)
+            if chain is not None:
+                out = chain["input"]
         self.engine.connect_to_fromBus_toBus_format_(
-            sampler, self._destination, 0,
-            self._destination.nextAvailableInputBus(), None)
+            sampler, out, 0, out.nextAvailableInputBus(), None)
         return sampler
 
     def _ensure_builtin_voice(self, voice):
@@ -597,6 +620,215 @@ class BankSynth:
                 pass
 
         run(0)
+
+    # ---- per-track FX strip (style editor tabs) -------------------------
+    def set_tempo(self, bpm):
+        """Keep tempo-synced echo delays in step with the style."""
+        try:
+            self._tempo_bpm = max(30.0, min(240.0, float(bpm)))
+        except (TypeError, ValueError):
+            return
+        for chain in list(self._part_chains.values()):
+            self._apply_chain_time(chain)
+
+    def _apply_chain_time(self, chain):
+        beat = 60.0 / self._tempo_bpm
+        try:
+            chain["delay"].setDelayTime_(min(1.5, max(0.02, beat / 2.0)))
+        except Exception:
+            pass
+
+    def set_track_fx(self, part, fx):
+        """Apply one track's FX strip; returns the normalized dict."""
+        fx = fx if isinstance(fx, dict) else {}
+        clean = {}
+        for field, (lo, hi, _step) in TRACK_FX_RANGE.items():
+            default = TRACK_FX_DEFAULTS[field]
+            try:
+                value = max(lo, min(hi, float(fx.get(field, default))))
+            except (TypeError, ValueError):
+                value = default
+            clean[field] = int(round(value))
+        active = (clean["echo"] > 0 or clean["room"] > 0
+                  or clean["reverse"] > 0 or clean["attack"] > 0
+                  or clean["release"] != TRACK_FX_DEFAULTS["release"])
+        chained = clean["echo"] > 0 or clean["room"] > 0
+        with self._lock:
+            if active:
+                self._track_fx[part] = clean
+            else:
+                self._track_fx.pop(part, None)
+            for (v, p), unit in list(self._fx_units.items()):
+                if p == part and isinstance(unit, SynthVoiceHandle):
+                    unit.fx = dict(clean) if active else {}
+        chain = self._part_chains.get(part)
+        if chained:
+            self._ensure_chain(part)
+        elif chain is not None:
+            self._apply_chain(part)
+        return clean
+
+    def _ensure_chain(self, part):
+        chain = self._part_chains.get(part)
+        if chain is not None:
+            return chain
+        inp = av.AVAudioMixerNode.alloc().init()
+        eq = av.AVAudioUnitEQ.alloc().initWithNumberOfBands_(3)
+        delay = av.AVAudioUnitDelay.alloc().init()
+        reverb = av.AVAudioUnitReverb.alloc().init()
+        for node in (inp, eq, delay, reverb):
+            self.engine.attachNode_(node)
+        self.engine.connect_to_fromBus_toBus_format_(inp, eq, 0, 0, None)
+        self.engine.connect_to_fromBus_toBus_format_(eq, delay, 0, 0, None)
+        self.engine.connect_to_fromBus_toBus_format_(delay, reverb, 0, 0, None)
+        self.engine.connect_to_fromBus_toBus_format_(
+            reverb, self._destination, 0,
+            self._destination.nextAvailableInputBus(), None)
+        try:
+            # band 0 = Low shelf, band 1 = Mid parametric, band 2 = High shelf
+            bands = eq.bands()
+            bands[0].setFilterType_(7)
+            bands[0].setFrequency_(120.0)
+            bands[1].setFilterType_(0)
+            bands[1].setFrequency_(900.0)
+            bands[2].setFilterType_(8)
+            bands[2].setFrequency_(5000.0)
+            delay.setLowPassCutoff_(7000.0)
+            delay.setWetDryMix_(0.0)
+            reverb.loadFactoryPreset_(av.AVAudioUnitReverbPresetSmallRoom)
+            reverb.setWetDryMix_(0.0)
+        except Exception as exc:
+            print("Track FX chain unavailable (%s)." % exc)
+        chain = {"input": inp, "eq": eq, "delay": delay, "reverb": reverb,
+                 "preset": av.AVAudioUnitReverbPresetSmallRoom}
+        self._part_chains[part] = chain
+        self._apply_chain_time(chain)
+        self._apply_chain(part)
+        return chain
+
+    def _apply_chain(self, part):
+        chain = self._part_chains.get(part)
+        if chain is None:
+            return
+        fx = self._track_fx.get(part) or {}
+        eq = self._track_eq.get(part) or {}
+        delay = chain["delay"]
+        reverb = chain["reverb"]
+        echo = float(fx.get("echo", 0))
+        times = int(fx.get("times", 1))
+        try:
+            delay.setFeedback_(0.0 if echo <= 0 else
+                               0.30 + (times - 1) * (0.45 / 7.0))
+            delay.setWetDryMix_(echo)
+        except Exception:
+            pass
+        room = float(fx.get("room", 0))
+        preset = (av.AVAudioUnitReverbPresetSmallRoom if room <= 25 else
+                  av.AVAudioUnitReverbPresetMediumRoom if room <= 50 else
+                  av.AVAudioUnitReverbPresetLargeRoom if room <= 75 else
+                  av.AVAudioUnitReverbPresetLargeHall)
+        try:
+            if chain.get("preset") != preset:
+                reverb.loadFactoryPreset_(preset)
+                chain["preset"] = preset
+            reverb.setWetDryMix_(room)
+        except Exception:
+            pass
+        try:
+            bands = chain["eq"].bands()
+            for band, name in zip(bands, TRACK_EQ_BANDS):
+                band.setGain_(float(eq.get(name, 0.0)))
+        except Exception:
+            pass
+
+    def set_track_eq(self, part, eq):
+        """Apply one track's Hi/Mid/Low EQ gains (dB); returns the dict."""
+        eq = eq if isinstance(eq, dict) else {}
+        lo, hi, _step = TRACK_EQ_RANGE
+        clean = {}
+        for band in TRACK_EQ_BANDS:
+            try:
+                value = max(lo, min(hi, float(eq.get(band, 0.0))))
+            except (TypeError, ValueError):
+                value = 0.0
+            clean[band] = round(value, 1)
+        active = any(abs(v) > 0.01 for v in clean.values())
+        with self._lock:
+            if active:
+                self._track_eq[part] = clean
+            else:
+                self._track_eq.pop(part, None)
+        if active:
+            # Creates the chain when EQ was the first chainable setting;
+            # _ensure_chain applies the current FX + EQ state itself.
+            self._ensure_chain(part)
+        elif self._part_chains.get(part) is not None:
+            self._apply_chain(part)
+        return clean
+
+    def _unit_for(self, voice, part=None):
+        """Unit that sounds ``voice``; a dedicated one when the part has FX."""
+        fx = self._track_fx.get(part) if part else None
+        eq = self._track_eq.get(part) if part else None
+        routed = bool(fx) or bool(eq)
+        entry = BUILTIN_BY_KEY.get(voice)
+        if entry is None:
+            # Legacy GM voices (piano, bass, ...) only need a dedicated
+            # unit when their part carries FX or EQ, so they can be
+            # routed through the part chain.
+            if not routed or voice not in PROGRAMS:
+                return None
+            key = (voice, part)
+            with self._lock:
+                unit = self._fx_units.get(key)
+            if unit is not None:
+                return unit
+            unit = self._make_builtin_sampler(part)
+            ok, err = unit.loadSoundBankInstrumentAtURL_program_bankMSB_bankLSB_error_(
+                self._url, PROGRAMS[voice], DLS_MELODIC_BANK, 0, None)
+            if not ok:
+                print("Voice %s could not load from the sound bank (%s)."
+                      % (voice, err))
+                try:
+                    self.engine.detachNode_(unit)
+                except Exception:
+                    pass
+                return None
+            with self._lock:
+                self._fx_units[key] = unit
+                self._samplers[id(unit)] = unit
+            return unit
+        if not routed:
+            if self._ensure_builtin_voice(voice):
+                return self._voices.get(voice)
+            return None
+        key = (voice, part)
+        with self._lock:
+            unit = self._fx_units.get(key)
+        if unit is not None:
+            return unit
+        if entry[3][0] == "dls":
+            pair = dls_spec(voice)
+            if pair is None:
+                return None
+            unit = self._make_builtin_sampler(part)
+            ok, err = unit.loadSoundBankInstrumentAtURL_program_bankMSB_bankLSB_error_(
+                self._url, pair[0], DLS_MELODIC_BANK, pair[1], None)
+            if not ok:
+                print("Built-in %s could not load from the sound bank (%s)."
+                      % (voice, err))
+                try:
+                    self.engine.detachNode_(unit)
+                except Exception:
+                    pass
+                return None
+        else:
+            unit = SynthVoiceHandle(self, voice, entry[3][1], fx=fx,
+                                    part=part)
+        with self._lock:
+            self._fx_units[key] = unit
+            self._samplers[id(unit)] = unit
+        return unit
 
     def available_instruments(self):
         return self._plugin_catalog.instruments()
@@ -900,22 +1132,20 @@ class BankSynth:
             events.append((kind, int(midi), float(dur), float(vel)))
 
     # ------------------------------------------------------------------
-    def play(self, voice, midi, dur, vel=0.4, live=False):
+    def play(self, voice, midi, dur, vel=0.4, live=False, part=None):
         if float(vel) <= 0.0:
             return
         if live:
-            self.play_live(voice, midi, vel)
+            self.play_live(voice, midi, vel, part=part)
             return
         sampler = self._voices.get(voice)
+        if part and (self._track_fx.get(part) or self._track_eq.get(part)):
+            sampler = None      # route through the part's FX chain unit
         if sampler is None:
-            if voice in BUILTIN_BY_KEY:
-                if not self._ensure_builtin_voice(voice):
-                    return
-                sampler = self._voices.get(voice)
+            if voice in BUILTIN_BY_KEY or voice in PROGRAMS:
+                sampler = self._unit_for(voice, part)
                 if sampler is None:
                     return
-                if isinstance(sampler, SynthVoiceHandle):
-                    sampler.prepare_timed(midi, dur)
             elif self._plugin_catalog.description(voice) is None:
                 return
             else:
@@ -931,38 +1161,47 @@ class BankSynth:
                 sampler = self._plugin_units.get(voice)
                 if sampler is None:
                     return
-        self._play(sampler, voice, midi, dur, vel)
+        if isinstance(sampler, SynthVoiceHandle):
+            sampler.prepare_timed(midi, dur)
+        self._play(sampler, voice, midi, dur, vel, part)
 
     def stop_timed(self, voice=None):
         """Stop all scheduled notes, optionally for one instrument voice."""
         with self._lock:
-            target = self._voices.get(voice) if voice is not None else None
-            if target is None and voice is not None:
-                target = self._plugin_units.get(voice)
-            if voice is not None and target is None:
-                return
-            target_id = id(target) if target is not None else None
+            stop_ids = set()
+            if voice is not None:
+                target = self._voices.get(voice)
+                if target is not None:
+                    stop_ids.add(id(target))
+                else:
+                    plugin = self._plugin_units.get(voice)
+                    if plugin is not None:
+                        stop_ids.add(id(plugin))
+                for (v, _p), unit in self._fx_units.items():
+                    if v == voice:
+                        stop_ids.add(id(unit))
+                if not stop_ids:
+                    return
             for key in list(self._tokens):
                 sid, channel, midi = key
                 if channel != TIMED_CH:
                     continue
-                if target_id is not None and sid != target_id:
+                if stop_ids and sid not in stop_ids:
                     continue
-                sampler = (target if target is not None
-                           else self._samplers.get(sid))
                 self._tokens.pop(key, None)
+                sampler = self._samplers.get(sid)
                 if sampler is not None and (id(sampler), LIVE_CH, midi) not in self._tokens:
                     self._stop(sampler, midi, channel)
 
-    def play_live(self, voice, midi, vel=0.5, layer=0):
+    def play_live(self, voice, midi, vel=0.5, layer=0, part=None):
         if float(vel) <= 0.0:
             return
         sampler = self._live_voices.get(voice)
+        if part and (self._track_fx.get(part) or self._track_eq.get(part)):
+            sampler = None      # route through the part's FX chain unit
         if sampler is None:
-            if voice in BUILTIN_BY_KEY:
-                if not self._ensure_builtin_voice(voice):
-                    return
-                sampler = self._live_voices.get(voice)
+            if voice in BUILTIN_BY_KEY or voice in PROGRAMS:
+                sampler = self._unit_for(voice, part)
                 if sampler is None:
                     return
             elif self._plugin_catalog.description(voice) is None:
@@ -1175,12 +1414,24 @@ class BankSynth:
                     self._user_sample_paths.pop(name, None)
 
     # ---- output recording -------------------------------------------
+    def _recording_formats(self):
+        """Candidate tap formats: the device's own rate first."""
+        out = []
+        try:
+            fmt = self.engine.outputNode().outputFormatForBus_(0)
+            if fmt is not None and fmt.channelCount() >= 2:
+                out.append(fmt)
+        except Exception:
+            pass
+        for rate in (SR, 48000, 96000):
+            out.append(av.AVAudioFormat.alloc().initStandardFormatWithSampleRate_channels_(
+                rate, 2))
+        return out
+
     def start_recording(self):
         """Tap the master output and buffer PCM audio until stopped."""
         if self._recording:
             return False
-        fmt = av.AVAudioFormat.alloc().initStandardFormatWithSampleRate_channels_(
-            44100, 2)
 
         def tap(buffer, when):
             if not self._recording:
@@ -1190,27 +1441,41 @@ class BankSynth:
                 return
             data = buffer.floatChannelData()
             try:
-                left = bytes(data[0].as_buffer(frames * 4))
-                right = bytes(data[1].as_buffer(frames * 4))
+                left = np.frombuffer(bytes(data[0].as_buffer(frames)),
+                                     dtype="<f4")
+                right = np.frombuffer(bytes(data[1].as_buffer(frames)),
+                                      dtype="<f4")
             except Exception:
                 return
+            # CoreAudio can hand back garbage (NaN or huge finite values)
+            # when no output device is connected or the audio daemon is in a
+            # bad state.  Silence those samples instead of aborting the take.
+            left = np.where(np.isfinite(left), left, 0.0)
+            right = np.where(np.isfinite(right), right, 0.0)
+            left = np.clip(left, -1.0, 1.0)
+            right = np.clip(right, -1.0, 1.0)
             with self._lock:
-                self._record_chunks.append((left, right))
+                self._record_chunks.append((left.astype("<f4").tobytes(),
+                                            right.astype("<f4").tobytes()))
 
         self._tap_block = tap
-        self._tap_format = fmt
         with self._lock:
             self._record_chunks = []
             self._recording = True
-        try:
-            self._mixer.installTapOnBus_bufferSize_format_block_(
-                0, 1024, fmt, tap)
-        except Exception as exc:
-            with self._lock:
-                self._recording = False
-            print("Output tap unavailable (%s)." % exc)
-            return False
-        return True
+        last = None
+        for fmt in self._recording_formats():
+            self._tap_format = fmt
+            try:
+                self._mixer.installTapOnBus_bufferSize_format_block_(
+                    0, 1024, fmt, tap)
+                self._tap_rate = int(fmt.sampleRate())
+                return True
+            except Exception as exc:
+                last = exc
+        with self._lock:
+            self._recording = False
+        print("Output tap unavailable (%s)." % last)
+        return False
 
     def stop_recording(self):
         """Return interleaved 16-bit PCM and its sample rate."""
@@ -1227,7 +1492,7 @@ class BankSynth:
         self._tap_block = None
         self._tap_format = None
         if not chunks:
-            return b"", 44100
+            return b"", self._tap_rate
         left = b"".join(item[0] for item in chunks)
         right = b"".join(item[1] for item in chunks)
         import numpy as np
@@ -1240,7 +1505,7 @@ class BankSynth:
         pcm = np.nan_to_num(stereo, nan=0.0, posinf=1.0, neginf=-1.0)
         pcm = np.clip(pcm, -1.0, 1.0)
         pcm = (pcm * 32767.0).astype("<i2")
-        return pcm.tobytes(), 44100
+        return pcm.tobytes(), self._tap_rate
 
     # ------------------------------------------------------------------
     def set_master(self, value):
@@ -1287,17 +1552,22 @@ class BankSynth:
         """Seconds a released key keeps ringing; 0 means no sustain at all."""
         return self.sustain * MAX_SUSTAIN
 
-    def _release_tail(self, voice=None):
+    def _release_tail(self, voice=None, part=None):
         """Natural release of a voice, without the sustain knob."""
+        tail = RELEASE.get(voice, 0.1)
         if voice is not None:
             entry = BUILTIN_BY_KEY.get(voice)
             if entry is not None:
                 if entry[3][0] == "syn":
                     # The rendered buffer already contains this exact tail,
                     # so the scheduled stop lands after the note is over.
-                    return synthrecipes.baked_tail(entry[3][1])
-                return BUILTIN_RELEASE.get(entry[2], 0.15)
-        return RELEASE.get(voice, 0.1)
+                    tail = synthrecipes.baked_tail(entry[3][1])
+                else:
+                    tail = BUILTIN_RELEASE.get(entry[2], 0.15)
+            fx = self._track_fx.get(part) if part else None
+            if fx:
+                tail *= 0.2 + float(fx.get("release", 50)) / 100.0 * 1.6
+        return tail
 
     def fade_voice(self, voice, delay, duration,
                    start=1.0, end=0.0):
@@ -1348,7 +1618,8 @@ class BankSynth:
             samplers = (list(self._voices.values())
                         + list(self._live_voices.values())
                         + list(self._plugin_units.values())
-                        + list(self._drum_samplers.values()))
+                        + list(self._drum_samplers.values())
+                        + list(self._fx_units.values()))
             for sampler in samplers:
                 for ch in (LIVE_CH, TIMED_CH, DRUM_CH):
                     try:
@@ -1379,6 +1650,9 @@ class BankSynth:
                 self._recording = False
             self.all_notes_off()
             for _kind, unit in list(self._builtin_units.values()):
+                if isinstance(unit, SynthVoiceHandle):
+                    unit.shutdown()
+            for unit in list(self._fx_units.values()):
                 if isinstance(unit, SynthVoiceHandle):
                     unit.shutdown()
             for unit in list(self._plugin_units.values()):

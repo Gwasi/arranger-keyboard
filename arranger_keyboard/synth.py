@@ -369,7 +369,7 @@ class Synth:
     def poll_vst_events(self):
         return [], {}
 
-    def play(self, voice, midi, dur, vel=0.4, live=False):
+    def play(self, voice, midi, dur, vel=0.4, live=False, part=None):
         idx = self._alloc(live)
         ch = pygame.mixer.Channel(idx)
         ch.stop()
@@ -386,7 +386,7 @@ class Synth:
             self.timed[idx] = voice
         return idx
 
-    def play_live(self, voice, midi, vel=0.5, layer=0):
+    def play_live(self, voice, midi, vel=0.5, layer=0, part=None):
         key = (int(midi), int(layer))
         if key in self.live:
             self.panic_live(midi, layer=layer)
@@ -436,6 +436,18 @@ class Synth:
     def set_drum_set(self, key):
         """Remember the selected drum set (the fallback synth is generic)."""
         self.drum_set = key
+
+    def set_track_fx(self, part, fx):
+        """Per-track FX are BankSynth-only; the fallback ignores them."""
+        return None
+
+    def set_tempo(self, bpm):
+        """Echo delays are tempo-synced in BankSynth only."""
+        return None
+
+    def set_track_eq(self, part, eq):
+        """Per-track EQ is BankSynth-only; the fallback ignores it."""
+        return None
 
     def set_drum_samples(self, mapping):
         """Custom samples need AVAudioPlayerNode; ignored by the fallback."""

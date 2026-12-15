@@ -12,6 +12,7 @@ chord that is being played.
 """
 
 import copy
+import math
 import os
 import time
 
@@ -21,7 +22,10 @@ from core import KEYMAP, STYLES, load_user_styles, save_user_styles
 from drumsets import (BASE_KITS, BASE_KIT_LABELS, DEFAULT_DRUM_SET,
                       DRUM_SOURCE_CATEGORIES, DRUM_SOURCE_NOTES,
                       STYLE_DRUM_SETS, is_valid, label_for)
-from engine import NOTE_TRACKS
+from engine import (NOTE_TRACKS, NOTE_VOL_MAX, NOTE_VOL_TRACKS,
+                    TRACK_EQ_RANGE, TRACK_FX_DEFAULTS, TRACK_FX_RANGE,
+                    normalize_track_eq, normalize_track_fx)
+from knobwidget import Knob
 from filedialog import open_audio_file
 from voices import category_label
 
@@ -86,6 +90,10 @@ TRACK_VOICES = {key: setting for key, _, setting, _ in NOTE_TRACK_UI}
 
 GX = 204                  # left edge of the step grid
 RIGHT = 1216              # right edge of the content
+# Per-tab Hi/Mid/Low EQ sliders in the left margin of the piano roll.
+EQ_TOP = 476
+EQ_BOTTOM = 652
+EQ_COLS = (("high", "HI", 38), ("mid", "MID", 70), ("low", "LOW", 102))
 DRUM_H = 19
 COMP_H = 21
 BASS_H = 9
@@ -97,6 +105,60 @@ AUDITION_SETTINGS = ("bpm", "comp_voice", "comp_len", "bass_voice",
 
 def note_name(midi):
     return "%s%d" % (NOTE_NAMES[midi % 12], midi // 12 - 1)
+
+
+class StripKnob(Knob):
+    """Compact rotary knob for the style editor's per-tab control strip."""
+
+    def __init__(self, app, label, lo, hi, value, command, fmt=None):
+        Knob.__init__(self, app, (0, 0), label, lo, hi, value, command, fmt)
+
+    def place(self, cx, cy):
+        self.cx, self.cy = cx, cy
+        self.rect = pygame.Rect(cx - 22, cy - 22, 44, 44)
+
+    def drag_to(self, pos):
+        if self.hi - self.lo == 1:
+            # Binary knob (REV): any drag movement toggles it instead of
+            # needing a full 170px sweep of a 1-unit range.
+            self.set_value(1 if pos[1] < self.start_y else 0, notify=True)
+            return
+        Knob.drag_to(self, pos)
+
+    def draw(self, sc):
+        t = (self.value - self.lo) / float(self.hi - self.lo)
+        active = self.hover or self.dragging
+        cx, cy = self.cx, self.cy
+        ticks = 11
+        for i in range(ticks):
+            f = i / float(ticks - 1)
+            ang = math.radians(135.0 + 270.0 * f)
+            inner = 10.0
+            outer = 12.0 if f <= t + 0.001 else 11.0
+            x1 = cx + math.cos(ang) * inner
+            y1 = cy + math.sin(ang) * inner
+            x2 = cx + math.cos(ang) * outer
+            y2 = cy + math.sin(ang) * outer
+            color = ("#7fe4ff" if f <= t + 0.001 else "#2b3a48")
+            if active and f > t:
+                color = "#3b4d5f"
+            pygame.draw.line(sc, color, (x1, y1), (x2, y2), 2)
+        pygame.draw.circle(sc, "#0a0e14", (cx, cy + 1), 9)
+        pygame.draw.circle(sc, "#6a778c" if active else "#434d5d",
+                           (cx, cy), 8, 1)
+        pygame.draw.circle(sc, "#343d4b", (cx, cy), 7)
+        pygame.draw.circle(sc, "#242b36", (cx, cy), 5)
+        ang = math.radians(135.0 + 270.0 * t)
+        x2 = cx + math.cos(ang) * 6
+        y2 = cy + math.sin(ang) * 6
+        pygame.draw.line(sc, "#8be9ff", (cx, cy), (x2, y2), 2)
+        pygame.draw.circle(sc, "#dff9ff", (int(x2), int(y2)), 1)
+        label_color = "#8fb8ca" if active else "#5f8fa5"
+        value_color = "#8be9ff" if active else "#6fc9e6"
+        self.app.text(self.label, 7, label_color, True, (cx, cy - 20),
+                      center=True)
+        self.app.text(self.fmt(self.value), 8, value_color, True,
+                      (cx, cy + 12), center=True)
 
 
 class StyleEditor:
@@ -119,7 +181,11 @@ class StyleEditor:
         self.drum_rects = []
         self.drum_vol_rects = []
         self.drum_file_rects = []
-        self.note_vol_rects = []
+        self.strip_knobs = []
+        self.clear_fx_rect = None
+        self.active_knob = None
+        self.eq_sliders = []
+        self._knob_cache = {}
         self._last_note_vol = {}
         self._last_drum_vol = {}
         self.comp_rect = None
@@ -183,7 +249,10 @@ class StyleEditor:
         self.saved_style = None
         self._last_drum_vol = {}
         self.drum_file_rects = []
-        self.note_vol_rects = []
+        self.strip_knobs = []
+        self.clear_fx_rect = None
+        self.active_knob = None
+        self.eq_sliders = []
         self._last_note_vol = {}
         eng = app.engine
         with eng.lock:
@@ -257,12 +326,15 @@ class StyleEditor:
         if not isinstance(sources, dict):
             d["drum_sources"] = {}
         nvols = d.setdefault("note_vols", {})
-        for track in NOTE_TRACKS:
+        for track in NOTE_VOL_TRACKS:
+            cap = NOTE_VOL_MAX.get(track, 1.0)
             try:
-                nv = max(0.0, min(1.0, float(nvols.get(track, 1.0))))
+                nv = max(0.0, min(cap, float(nvols.get(track, 1.0))))
             except (TypeError, ValueError):
                 nv = 1.0
             nvols[track] = round(nv, 2)
+        d["track_fx"] = normalize_track_fx(d.get("track_fx"))
+        d["track_eq"] = normalize_track_eq(d.get("track_eq"))
         vols = d.setdefault("drum_vols", {})
         for _, dk, _, _, _ in DRUMS:
             try:
@@ -494,6 +566,19 @@ class StyleEditor:
             self.track = key
             self.drag = None
             self.selected = []
+
+    def _a_clear_fx(self, _=None):
+        """Reset the selected tab's FX strip to defaults (undoable)."""
+        track = self.track
+        fx = (self.data.get("track_fx") or {}).get(track) or {}
+        if all(int(fx.get(f, TRACK_FX_DEFAULTS[f])) == TRACK_FX_DEFAULTS[f]
+               for f in TRACK_FX_RANGE):
+            return
+        self._snapshot()
+        self.data.setdefault("track_fx", {})[track] = {
+            f: TRACK_FX_DEFAULTS[f] for f in TRACK_FX_RANGE}
+        self._changed()
+        self._say("FX cleared for %s" % track.upper())
 
     def _a_tool(self, tool):
         if tool in ("pencil", "select"):
@@ -834,7 +919,7 @@ class StyleEditor:
 
     def _apply_note_vols(self):
         eng = self.app.engine
-        for track in NOTE_TRACKS:
+        for track in NOTE_VOL_TRACKS:
             eng.set_note_track_volume(track, self._note_vol(track))
 
     @staticmethod
@@ -850,12 +935,6 @@ class StyleEditor:
         self._snapshot()
         entry[5] = round(max(0.0, min(2.0,
                                       self._note_velocity(entry) + delta)), 2)
-        self._changed()
-
-    def _a_note_vol_step(self, arg):
-        track, delta = arg
-        self._snapshot()
-        self._set_note_vol(track, self._note_vol(track) + delta / 100.0)
         self._changed()
 
     def _preview_drum_set(self):
@@ -1061,6 +1140,22 @@ class StyleEditor:
                     return
             self.popup = None
             return
+        knob = self._knob_at(pos)
+        if knob is not None and button == 1:
+            self._snapshot()
+            knob.begin_drag(pos)
+            self.active_knob = knob
+            return
+        if (button == 1 and self.clear_fx_rect is not None
+                and self.clear_fx_rect.collidepoint(pos)):
+            self._a_clear_fx()
+            return
+        for band, trect in self.eq_sliders:
+            if trect.collidepoint(pos) and button == 1:
+                self._snapshot()
+                self.drag = {"kind": "eq", "band": band}
+                self._eq_drag_to(pos)
+                return
         if button == 1:
             for hit in reversed(self.hits):
                 if hit[0].collidepoint(pos):
@@ -1080,13 +1175,15 @@ class StyleEditor:
 
     def _note_vol(self, track):
         vols = self.data.get("note_vols") or {}
+        cap = NOTE_VOL_MAX.get(track, 1.0)
         try:
-            return max(0.0, min(1.0, float(vols.get(track, 1.0))))
+            return max(0.0, min(cap, float(vols.get(track, 1.0))))
         except (TypeError, ValueError):
             return 1.0
 
     def _set_note_vol(self, track, value):
-        value = round(max(0.0, min(1.0, float(value))), 2)
+        cap = NOTE_VOL_MAX.get(track, 1.0)
+        value = round(max(0.0, min(cap, float(value))), 2)
         vols = self.data.setdefault("note_vols", {})
         if vols.get(track) == value:
             return False
@@ -1274,8 +1371,11 @@ class StyleEditor:
 
     def _preview_bass(self, row):
         voice = self._track_voice()
+        vel = 0.5 * self._note_vol("bass")
+        if vel <= 0.0:
+            return
         try:
-            self.app.synth.play(voice, self.roll_base + row, 0.3, 0.5)
+            self.app.synth.play(voice, self.roll_base + row, 0.3, vel)
         except Exception:
             pass
 
@@ -1319,11 +1419,20 @@ class StyleEditor:
 
     # motion / release -------------------------------------------------
     def _move(self, pos):
+        if self.active_knob is not None:
+            self.active_knob.drag_to(pos)
+            return
+        knob = self._knob_at(pos)
+        for k in self.strip_knobs:
+            k.hover = (k is knob)
         if self.roll_scroll is not None:
             self._scroll_to(pos)
             return
         drag = self.drag
         if not drag or not self.data:
+            return
+        if drag.get("kind") == "eq":
+            self._eq_drag_to(pos)
             return
         steps = self.steps
         if drag["kind"] == "drum_vol":
@@ -1401,10 +1510,16 @@ class StyleEditor:
                 self._changed()
 
     def _up(self, pos):
+        if self.active_knob is not None:
+            self.active_knob.dragging = False
+            self.active_knob = None
+            return
         self.roll_scroll = None
         drag = self.drag
         self.drag = None
         if not drag or not self.data:
+            return
+        if drag["kind"] == "eq":
             return
         if drag["kind"] == "drum_vol":
             if not (self.auditioning and self.app.engine.running):
@@ -1432,9 +1547,17 @@ class StyleEditor:
             return
         if self.data:
             pos = pygame.mouse.get_pos()
-            for key, minus, plus in self.note_vol_rects:
-                if minus.collidepoint(pos) or plus.collidepoint(pos):
-                    self._a_note_vol_step((key, 5 if direction > 0 else -5))
+            knob = self._knob_at(pos)
+            if knob is not None:
+                self._snapshot()
+                knob.nudge(direction)
+                return
+            for band, trect in self.eq_sliders:
+                if trect.collidepoint(pos):
+                    self._snapshot()
+                    self._set_eq_val(self.track, band,
+                                     self._eq_val(self.track, band)
+                                     + (1 if direction > 0 else -1))
                     return
             for key, hit_rect, _ in self.drum_vol_rects:
                 if hit_rect.collidepoint(pos):
@@ -1526,6 +1649,7 @@ class StyleEditor:
         self._draw_tabs(sc)
         self._draw_options(sc)
         self._draw_grid(sc)
+        self._draw_eq_sliders(sc)
         self._draw_footer(sc)
         if self.popup:
             self._draw_popup(sc)
@@ -1891,20 +2015,8 @@ class StyleEditor:
         self._label(sc, "wheel: octave", 8, DIM, (24, ry0 + 14))
         self._label(sc, "shift+wheel: 1", 8, DIM, (24, ry0 + 26))
 
-        # Per-track volume buttons (MELODY / MELODY 2 / PHRASE)
-        self.note_vol_rects = []
-        for i, (key, label, _, color) in enumerate(
-                [t for t in NOTE_TRACK_UI if t[0] != "bass"]):
-            yy = ry0 + 40 + i * 22
-            vol = self._note_vol(key)
-            self._label(sc, label, 8, MUTED if vol > 0 else DIM, (24, yy + 1))
-            minus = pygame.Rect(72, yy, 16, 14)
-            plus = pygame.Rect(110, yy, 16, 14)
-            self._button(sc, minus, "-", "note_vol_step", (key, -5), size=10)
-            self._button(sc, plus, "+", "note_vol_step", (key, 5), size=10)
-            self._label(sc, "%d" % int(round(vol * 100)), 8,
-                        TEXT if vol > 0 else DIM, (99, yy + 3), center=True)
-            self.note_vol_rects.append((key, minus, plus))
+        # Per-track gain/FX knobs live in the footer strip
+        # (_draw_track_strip); this margin stays clear for the keybed.
 
         # Paste anchor line
         pygame.draw.line(sc, "#3fb6ff", (px, y), (px, ry0 + h), 1)
@@ -1998,26 +2110,182 @@ class StyleEditor:
             self._rr(sc, box, "#08161e", 4, "#2f657b")
             self._label(sc, tip, 9, "#dff9ff", (box.x + 6, box.y + 4))
 
+    # Fields of the per-tab FX strip under the piano roll.
+    # (field, label, step); step None = toggle button.
+    # (field, label, lo, hi, formatter) for the per-tab knob strip.
+    STRIP_SPECS = (
+        ("gain", "GAIN", 0, 200, lambda v: "%d%%" % int(v)),
+        ("reverse", "REVERSE", 0, 200, lambda v: "%d%%" % int(v)),
+        ("echo", "ECHO", 0, 100, lambda v: "%d" % int(v)),
+        ("times", "TIMES", 1, 8, lambda v: "%d" % int(v)),
+        ("room", "ROOM", 0, 100, lambda v: "%d" % int(v)),
+        ("attack", "ATTACK", 0, 100, lambda v: "%d" % int(v)),
+        ("release", "RELEASE", 0, 100, lambda v: "%d" % int(v)),
+    )
+
+    def _gain_knob(self, track, label, hi, fmt):
+        key = ("gain", track, hi)
+        knob = self._knob_cache.get(key)
+        if knob is None:
+            def cmd(value, _track=track):
+                self._set_note_vol(_track, value / 100.0)
+                self._changed()
+            knob = StripKnob(self.app, label, 0, hi, 100, cmd, fmt)
+            self._knob_cache[key] = knob
+        return knob
+
+    def _fx_knob(self, track, label, field, fmt):
+        key = (field, track)
+        knob = self._knob_cache.get(key)
+        if knob is None:
+            def cmd(value, _track=track, _field=field):
+                fx = self.data.setdefault("track_fx", {}).setdefault(
+                    _track, {})
+                if fx.get(_field) != value:
+                    fx[_field] = value
+                    self._changed()
+            lo, hi = 0, 100
+            if field == "times":
+                lo, hi = 1, 8
+            elif field == "reverse":
+                lo, hi = 0, 200
+            knob = StripKnob(self.app, label, lo, hi, 0, cmd, fmt)
+            self._knob_cache[key] = knob
+        return knob
+
+    def _knob_at(self, pos):
+        for knob in self.strip_knobs:
+            if knob.rect.collidepoint(pos):
+                return knob
+        return None
+
+    def _eq_val(self, part, band):
+        eqs = self.data.get("track_eq") or {}
+        try:
+            return float(eqs.get(part, {}).get(band, 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _set_eq_val(self, part, band, value):
+        lo, hi, _step = TRACK_EQ_RANGE
+        value = round(max(lo, min(hi, float(value))), 1)
+        eqs = self.data.setdefault("track_eq", {})
+        cur = eqs.setdefault(part, {})
+        if round(float(cur.get(band, 0.0)), 1) == value:
+            return False
+        cur[band] = value
+        self._changed()
+        return True
+
+    def _eq_drag_to(self, pos):
+        band = self.drag.get("band")
+        lo, hi, _step = TRACK_EQ_RANGE
+        span = float(EQ_BOTTOM - EQ_TOP)
+        value = hi - (pos[1] - EQ_TOP) / span * (hi - lo)
+        self._set_eq_val(self.track, band, int(round(value)))
+
+    def _draw_eq_sliders(self, sc):
+        """Hi/Mid/Low vertical sliders for the selected tab, left of the roll."""
+        self.eq_sliders = []
+        if not self.data:
+            return
+        track = self.track
+        color = next((c for k, _l, _s, c in NOTE_TRACK_UI if k == track),
+                     "#3fb6ff")
+        self._label(sc, "EQ", 9, MUTED, (70, 446), center=True)
+        mid_y = (EQ_TOP + EQ_BOTTOM) / 2.0
+        for band, label, cx in EQ_COLS:
+            value = self._eq_val(track, band)
+            self._label(sc, label, 8, MUTED, (cx, 460), center=True)
+            trect = pygame.Rect(cx - 14, EQ_TOP - 6, 28,
+                                EQ_BOTTOM - EQ_TOP + 12)
+            pygame.draw.rect(sc, "#12181f",
+                             pygame.Rect(cx - 4, EQ_TOP, 8,
+                                         EQ_BOTTOM - EQ_TOP),
+                             border_radius=3)
+            pygame.draw.rect(sc, LINE,
+                             pygame.Rect(cx - 4, EQ_TOP, 8,
+                                         EQ_BOTTOM - EQ_TOP),
+                             1, border_radius=3)
+            hy = EQ_TOP + (12.0 - value) / 24.0 * (EQ_BOTTOM - EQ_TOP)
+            if abs(value) > 0.01:
+                top = min(mid_y, hy)
+                height = max(2, int(abs(hy - mid_y)))
+                pygame.draw.rect(sc, color,
+                                 pygame.Rect(cx - 3, top, 6, height),
+                                 border_radius=2)
+            pygame.draw.line(sc, "#2a303c", (cx - 6, mid_y), (cx + 6, mid_y), 1)
+            hrect = pygame.Rect(cx - 11, int(hy) - 5, 22, 10)
+            pygame.draw.rect(sc, "#cfd8e6", hrect, border_radius=4)
+            pygame.draw.rect(sc, "#2f657b", hrect, 1, border_radius=4)
+            self._label(sc, "%+d" % int(round(value)) if value else "0",
+                        8, TEXT, (cx, EQ_BOTTOM + 6), center=True)
+            self.eq_sliders.append((band, trect))
+
+    def _draw_track_strip(self, sc):
+        """Gain + FX knobs for the selected piano-roll tab (footer, left)."""
+        self.strip_knobs = []
+        self.clear_fx_rect = None
+        track = self.track
+        color = next((c for k, _l, _s, c in NOTE_TRACK_UI if k == track),
+                     "#3fb6ff")
+        self._label(sc, track.upper(), 9, color, (430, 744))
+        fx = (self.data.get("track_fx") or {}).get(track) or {}
+        vol = self._note_vol(track)
+        for i, (field, label, _lo, _hi, fmt) in enumerate(self.STRIP_SPECS):
+            if field == "gain":
+                cap = 200 if track == "bass" else 100
+                knob = self._gain_knob(track, label, cap, fmt)
+                current = int(round(vol * 100))
+            else:
+                knob = self._fx_knob(track, label, field, fmt)
+                current = int(fx.get(field, TRACK_FX_DEFAULTS[field]))
+            knob.place(64 + i * 54, 748)
+            knob.set_value(max(knob.lo, min(knob.hi, current)))
+            knob.draw(sc)
+            self.strip_knobs.append(knob)
+        # Clear-FX button: resets this tab's FX strip to defaults in one
+        # click (undoable), so saved styles stop carrying old echo/room/
+        # reverse ghosts without hunting every knob down.
+        active = any(int(fx.get(f, TRACK_FX_DEFAULTS[f]))
+                     != TRACK_FX_DEFAULTS[f] for f in TRACK_FX_RANGE)
+        btn = pygame.Rect(24, 700, 52, 22)
+        self.clear_fx_rect = btn
+        hot = btn.collidepoint(pygame.mouse.get_pos())
+        pygame.draw.rect(sc, "#2a1c22" if active else "#1a2029", btn,
+                         border_radius=5)
+        pygame.draw.rect(sc, "#a05668" if (active or hot) else LINE, btn,
+                         1, border_radius=5)
+        self._label(sc, "CLR FX", 8, "#e0a8b4" if active else "#8fa0b5",
+                    (btn.centerx, btn.y + 7), center=True)
+
     def _draw_footer(self, sc):
         key = self.section
         accent = SECTION_INFO[key][2]
-        y = 722
+        y = 706
         pygame.draw.line(sc, LINE, (24, y - 8), (RIGHT, y - 8))
-        self._label(sc, SECTION_INFO[key][3], 12, accent, (24, y))
-        if self._section_empty():
-            self._label(sc, "Empty \u2014 the engine plays a generated default "
-                            "for this section until you add steps.",
-                        11, MUTED, (24, y + 20), bold=False)
-        else:
-            self._label(sc, "Wheel over note: volume - SELECT: marquee/move/copy - "
-                            "PENCIL paints - click timeline for paste step",
-                        11, MUTED, (24, y + 20), bold=False)
-        self._label(sc, "1-5 sections  -  Space play  -  Cmd/Ctrl+Z undo  "
-                        "-  Cmd/Ctrl+S save",
-                    11, DIM, (RIGHT, y + 20), bold=False, right=True)
+        msg = SECTION_INFO[key][3]
+        msg_w = self.app.text(msg, 12, accent).get_width()
+        self._label(sc, msg, 12, accent, (RIGHT, y), right=True)
         text, until = self.toast
         if text and time.time() < until:
-            self._label(sc, text, 12, "#7fe0a8", (RIGHT, y), right=True)
+            self._label(sc, text, 12, "#7fe0a8",
+                        (RIGHT - msg_w - 16, y), right=True)
+        # Per-tab knob strip on the left; the hints sit on the right.
+        self._draw_track_strip(sc)
+        hy = 744
+        hint2 = ("1-5 sections  -  Space play  -  Cmd/Ctrl+Z undo  "
+                 "-  Cmd/Ctrl+S save")
+        self._label(sc, hint2, 9, DIM, (RIGHT, hy), bold=False, right=True)
+        w2 = self.app.text(hint2, 9, DIM).get_width()
+        if self._section_empty():
+            hint1 = ("Empty \u2014 the engine plays a generated default "
+                     "for this section until you add steps.")
+        else:
+            hint1 = ("Wheel over note: volume - SELECT: marquee/move/copy - "
+                     "PENCIL paints - click timeline for paste step")
+        self._label(sc, hint1, 9, MUTED, (RIGHT - w2 - 16, hy),
+                    bold=False, right=True)
 
     # popups -----------------------------------------------------------
     def _draw_popup(self, sc):

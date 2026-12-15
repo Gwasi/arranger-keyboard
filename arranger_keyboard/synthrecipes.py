@@ -429,18 +429,21 @@ def _karplus(base, n, ks, rng):
     return sig
 
 
-def _envelope(n, env, gate_end, live):
+def _envelope(n, env, gate_end, live, attack_ms=0.0, rel_scale=1.0):
     """Attack/decay (tau) or ADSR envelope ending in a smooth release."""
     t = np.arange(n) / SR
     attack = max(0.0005, float(env.get("a", 0.005)))
+    if attack_ms > 0.0:
+        attack = max(attack, attack_ms)
     tau = env.get("tau")
     if tau:
         ramp = np.minimum(t / attack, 1.0)
-        decay = np.exp(-np.maximum(t - attack, 0.0) / float(tau))
+        decay = np.exp(-np.maximum(t - attack, 0.0)
+                       / (float(tau) * rel_scale))
         return ramp * decay
     dec = float(env.get("d", 0.1))
     sust = float(env.get("s", 0.7))
-    rel = max(0.02, float(env.get("r", 0.2)))
+    rel = max(0.02, float(env.get("r", 0.2)) * rel_scale)
     hold = float(env.get("hold", LIVE_HOLD if live else gate_end))
     if live:
         hold = max(hold, gate_end)
@@ -471,18 +474,27 @@ def baked_tail(recipe_id):
     return max(0.3, release_seconds(recipe_id) * 3.0)
 
 
-def render(recipe_id, midi, dur=1.0, live=False):
-    """Render one note as float32 mono numpy audio at SR."""
+def render(recipe_id, midi, dur=1.0, live=False, fx=None):
+    """Render one note as float32 mono numpy audio at SR.
+
+    ``fx`` optionally carries per-track shaping from the style editor:
+    ``attack`` (0-100, onset softening), ``release`` (0-100, ring-out
+    scaling where 50 is neutral) and ``reverse`` (play the note
+    backwards, a swell into a hard cut).
+    """
     rec = RECIPES[recipe_id]
     midi = int(midi)
     dur = max(0.05, float(dur))
+    fx = fx or {}
+    attack_ms = float(fx.get("attack", 0.0)) / 100.0 * 0.25
+    rel_scale = 0.2 + float(fx.get("release", 50.0)) / 100.0 * 1.6
     env_spec = rec.get("env", {"a": 0.005, "tau": 1.0})
-    release = release_seconds(recipe_id)
+    release = release_seconds(recipe_id) * rel_scale
     if live:
         total = float(env_spec.get("hold", LIVE_HOLD)) + max(1.5,
                                                              release * 3.0)
     else:
-        total = dur + baked_tail(recipe_id)
+        total = dur + max(0.3, release * 3.0)
     n = max(64, int(total * SR))
     t = np.arange(n) / SR
     base = midi_hz(midi)
@@ -520,7 +532,8 @@ def render(recipe_id, midi, dur=1.0, live=False):
         sig = np.tanh(drive * sig) / math.tanh(drive)
 
     gate_end = dur if not live else float(env_spec.get("hold", LIVE_HOLD))
-    sig = sig * _envelope(n, env_spec, gate_end, live)
+    sig = sig * _envelope(n, env_spec, gate_end, live,
+                          attack_ms=attack_ms, rel_scale=rel_scale)
 
     trem = rec.get("trem")
     if trem:
@@ -528,6 +541,22 @@ def render(recipe_id, midi, dur=1.0, live=False):
         sig = sig * (1.0 + depth * np.sin(2.0 * math.pi * rate * t))
 
     sig *= float(rec.get("gain", 1.0))
+    rev = float(fx.get("reverse", 0.0)) / 100.0
+    if rev > 0:
+        # 0-100% crossfades forward -> fully reversed; above 100% a
+        # phase-inverted dry layer grows under the reversed note.  The
+        # reversed layer is weighted down towards the end of the note:
+        # unweighted, its loud reversed attack lands exactly where the
+        # note cuts, and the swell-into-hard-cut read as an echo "delay"
+        # hanging after every note.  The forward note keeps its natural
+        # decay shape either way.
+        fwd = sig
+        rvs = fwd[::-1].copy()
+        mix = min(rev, 1.0)
+        weight = np.linspace(1.0, 0.0, n, dtype=np.float32)
+        sig = (1.0 - mix) * fwd + mix * (rvs * weight)
+        if rev > 1.0:
+            sig += (rev - 1.0) * (-fwd)
     peak = float(np.max(np.abs(sig))) if sig.size else 0.0
     if peak > 0.92:
         sig *= 0.92 / peak

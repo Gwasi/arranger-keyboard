@@ -180,7 +180,9 @@ Four note tracks: **BASS**, **MELODY**, **MELODY 2**, **PHRASE**.
 * The crosshair highlights the hovered column and row; the tooltip shows note name, step and note volume.
 * Floating `+` / `−` buttons zoom rows; the scrollbar on the right scrolls the pitch range. Mouse wheel scrolls octaves; Shift+wheel scrolls semitones.
 * Hover a note and scroll the mouse wheel to change **that note's volume** (0–200%). It is stored in the note entry.
-* `MELODY`, `MELODY 2` and `PHRASE` have `−` / `+` volume buttons on the left of the roll.
+* At the **bottom-left**, under the roll, a **per-tab knob row** belongs to the selected track tab: `GAIN` (track volume; BASS 0–200%, others 0–100%) plus `REVERSE` (0–200% reverse blend; 100% = fully reversed), `ECHO`, `TIMES`, `ROOM`, `ATTACK` and `RELEASE`. Drag a knob up/down (Shift for fine control) or scroll over it. `ROOM` sets the reverb amount 0–100% (room-size presets change character at the quartiles); echo and room are tempo-synced per-track sends; `TIMES` sets how many echoes repeat; release scales the note ring-out. All values are saved with the style.
+* On the **left side of the roll**, the **per-tab EQ sliders** (`HI`, `MID`, `LOW`) belong to the selected track tab: drag a handle up or down (+12 dB at the top, −12 dB at the bottom, 0 in the middle) or scroll over a slider for 1 dB steps. `LOW` is a low shelf around 120 Hz, `MID` a parametric band around 900 Hz and `HI` a high shelf around 5 kHz. Each tab remembers its own curve, undo/redo works per gesture, and the values are saved with the style.
+* The **`CLR FX` button** above the knob row resets the selected tab's FX strip (`REVERSE`, `ECHO`, `TIMES`, `ROOM`, `ATTACK`, `RELEASE`) to defaults in one click — undoable, and other tabs are untouched. Use it when a saved style carries echo/reverb/reverse values you no longer want.
 
 ### 6.5 Drum kit and individual sounds
 
