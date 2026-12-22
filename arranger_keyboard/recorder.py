@@ -30,7 +30,8 @@ class PerformanceRecorder:
         self.tempo = tempo
         self.transpose = transpose
         self.output_path = None
-        if self.synth is not None and self.synth.start_recording():
+        start = getattr(self.synth, "start_recording", None)
+        if callable(start) and start():
             self.recording = True
         else:
             print("Audio recording could not start.")
@@ -54,8 +55,9 @@ class PerformanceRecorder:
             return None
         self.recording = False
         data = None
-        if self.synth is not None:
-            data = self.synth.stop_recording()
+        stop = getattr(self.synth, "stop_recording", None)
+        if callable(stop):
+            data = stop()
         if data is None:
             return None
         pcm, sample_rate = data

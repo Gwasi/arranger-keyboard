@@ -224,8 +224,12 @@ def load_user_styles():
 def save_user_styles(styles):
     try:
         USER_STYLES_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(USER_STYLES_PATH, "w", encoding="utf-8") as f:
+        # Write to a temp file and rename so an interrupted save cannot
+        # truncate the existing library.
+        tmp = USER_STYLES_PATH.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(styles, f, indent=2, ensure_ascii=False)
+        tmp.replace(USER_STYLES_PATH)
         return True
     except Exception:
         return False

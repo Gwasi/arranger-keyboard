@@ -81,6 +81,7 @@ class Synth:
         self.cache = OrderedDict()
         self.vols = [0.0] * self.n
         self.started = [0.0] * self.n
+        self._gen = [0] * self.n   # per-channel generation for fade guards
         self.live_idx = set()
         self.live = {}          # midi -> channel index
         self.timed = {}         # channel index -> voice
@@ -316,7 +317,15 @@ class Synth:
         pool = [i for i in range(self.n) if i not in self.live_idx]
         if not pool:
             pool = list(range(self.n))
-        return min(pool, key=lambda j: self.started[j])
+        idx = min(pool, key=lambda j: self.started[j])
+        if idx in self.live_idx:
+            # Stealing a live channel: drop the old key's bookkeeping so
+            # its later stop_live cannot kill the new note.
+            for key, other in list(self.live.items()):
+                if other == idx:
+                    self.live.pop(key, None)
+            self.live_idx.discard(idx)
+        return idx
 
     def available_instruments(self):
         return []
@@ -371,6 +380,7 @@ class Synth:
 
     def play(self, voice, midi, dur, vel=0.4, live=False, part=None):
         idx = self._alloc(live)
+        self._gen[idx] += 1
         ch = pygame.mixer.Channel(idx)
         ch.stop()
         snd = self._sound(voice, midi, dur, live)
@@ -402,15 +412,21 @@ class Synth:
         self.live_idx.discard(idx)
         delay = self.sustain * 4.0
         if delay > 0.01:
-            timer = threading.Timer(delay, self._fade_channel, (idx, fade_ms))
+            gen = self._gen[idx]
+            timer = threading.Timer(delay, self._fade_channel,
+                                    (idx, fade_ms, gen))
             timer.daemon = True
             timer.start()
         else:
-            self._fade_channel(idx, fade_ms)
+            self._fade_channel(idx, fade_ms, self._gen[idx])
 
     def release_live(self, midi, layer=0):
         """Sustain pedal lifted: fade with a short natural decay."""
-        self.stop_live(midi, 120, layer=layer)
+        idx = self.live.pop((int(midi), int(layer)), None)
+        if idx is None:
+            return
+        self.live_idx.discard(idx)
+        self._fade_channel(idx, 120, self._gen[idx])
 
     def panic_live(self, midi, layer=0):
         """Stop a note right away, ignoring the sustain knob."""
@@ -421,7 +437,11 @@ class Synth:
         pygame.mixer.Channel(idx).stop()
         self.vols[idx] = 0.0
 
-    def _fade_channel(self, idx, fade_ms):
+    def _fade_channel(self, idx, fade_ms, gen=None):
+        # A deferred fade must not touch a channel reused since it was
+        # scheduled (its generation has moved on).
+        if gen is not None and gen != self._gen[idx]:
+            return
         pygame.mixer.Channel(idx).fadeout(fade_ms)
         self.vols[idx] = 0.0
 

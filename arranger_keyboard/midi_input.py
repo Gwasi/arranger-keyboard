@@ -23,6 +23,7 @@ class MidiInput:
         self.name = ""
         self.status = "MIDI: none"
         self._last_scan = 0.0
+        self._last_activity = 0.0
         try:
             pygame.midi.init()
         except Exception as exc:
@@ -64,6 +65,7 @@ class MidiInput:
                 continue
             self.name = name or "input %d" % i
             self.status = "MIDI: " + self.name
+            self._last_activity = time.time()
             return
         self.status = "MIDI: none"
 
@@ -101,8 +103,14 @@ class MidiInput:
             return
         try:
             if not self.device.poll():
+                # A disconnected device can report no events without
+                # raising; rescan after a quiet spell to detect it.
+                if time.time() - self._last_activity >= 10.0:
+                    self._close_device()
+                    self._scan()
                 return
             events = self.device.read(64)
+            self._last_activity = time.time()
         except Exception:
             self._close_device()
             return

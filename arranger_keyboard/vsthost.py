@@ -106,7 +106,9 @@ def _scan_worker(paths, out_queue):
         try:
             results[path] = list(VST3Plugin.get_plugin_names_for_file(path))
         except Exception:
-            results[path] = []
+            # Unknown (not "no plugins"): do not let the parent cache a
+            # failure as a permanent empty result.
+            results[path] = None
     out_queue.put(results)
 
 
@@ -161,18 +163,17 @@ def scan_vst3():
 
         if isinstance(scanned, dict):
             for path, mtime in uncached_paths:
-                sub_names = scanned.get(path, [])
-                cache[path] = {"mtime": mtime, "names": sub_names}
-                cache_dirty = True
+                sub_names = scanned.get(path)
+                if isinstance(sub_names, list):
+                    cache[path] = {"mtime": mtime, "names": sub_names}
+                    cache_dirty = True
             bundles = [
-                (path, lbl, names if names is not None else cache.get(path, {}).get("names", []))
+                (path, lbl, names if names is not None
+                 else cache.get(path, {}).get("names"))
                 for path, lbl, names in bundles
             ]
-        else:
-            bundles = [
-                (path, lbl, names if names is not None else [lbl])
-                for path, lbl, names in bundles
-            ]
+        # On timeout/failure leave uncached bundles unlisted; the next
+        # scan retries them instead of caching a guessed name.
 
     for path, bundle_label, sub_names in bundles:
         if not sub_names:

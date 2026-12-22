@@ -2,6 +2,7 @@
 
 import threading
 import time
+import traceback
 
 from builtin_instruments import BUILTIN_CHOICES
 from core import (BLACK_PCS, CHORD_TYPES, KEY_LOW, NOTE_NAMES, SPLIT, STYLES,
@@ -208,12 +209,14 @@ class Engine:
             return None
         nb = nearest_left(root, True)
         nw = nearest_left(root, False)
-        lower_set = set(lower)
-        if lower_set == {nb}:
+        # Compare by pitch class, ignoring octave doublings of the root,
+        # so e.g. Bb2 + C3 + C4 reads as the single-finger C minor.
+        lower_pcs = {k % 12 for k in lower if k % 12 != root % 12}
+        if lower_pcs == {nb % 12}:
             return (root % 12, "m")
-        if lower_set == {nw}:
+        if lower_pcs == {nw % 12}:
             return (root % 12, "7")
-        if lower_set == {nw, nb}:
+        if lower_pcs == {nw % 12, nb % 12}:
             return (root % 12, "m7")
 
         # 2) Fingered chord matching for 3+ keys (triads, 7ths, sus, dim, aug, 6th)
@@ -267,12 +270,23 @@ class Engine:
         return NOTE_NAMES[root % 12] + CHORD_TYPES[typ][0]
 
     # ------------------------------------------------------------------
+    def _clamp_midi(self, midi):
+        return max(0, min(127, int(midi)))
+
+    def _recompute_chord(self):
+        """Re-detect the chord from the currently held chord-zone keys."""
+        old = self.chord
+        self.chord = self.detect(self._held_seq) if self._held_seq else None
+        if old != self.chord:
+            self._revoice()
+
     def note_on(self, midi, velocity=0.5):
         with self.lock:
             if KEY_LOW <= midi < SPLIT and self.acmp:
-                old = self.chord
                 self.held.add(midi)
-                self._held_seq.append(midi)
+                if midi not in self._held_seq:
+                    self._held_seq.append(midi)
+                old = self.chord
                 self.chord = self.detect(self._held_seq)
                 if old != self.chord:
                     self._revoice()
@@ -284,9 +298,9 @@ class Engine:
             else:
                 layers = ((self.melody_voice, self.melody_volume),
                           (self.melody_voice2, self.melody_volume2))
-            notes = [midi + self.transpose]
+            notes = [self._clamp_midi(midi + self.transpose)]
             if self.harmony and midi >= SPLIT:
-                notes.append(midi + self.transpose + 7)
+                notes.append(self._clamp_midi(midi + self.transpose + 7))
             gain = self._voice_gain()
             playing = []
             if gain > 0.0:
@@ -299,15 +313,29 @@ class Engine:
                             voice, out, self._gain_velocity(vel, gain),
                             layer=layer)
                         playing.append((out, layer))
+            # A re-press without a matching release (e.g. sustain lift)
+            # must not orphan the previous output pitches.
+            for out, layer in self.live.pop(midi, []):
+                self.synth.panic_live(out, layer=layer)
             self.live[midi] = playing
             return "note"
+
+    def _drop_chord_key(self, midi):
+        """Remove a chord-zone key from the held set and re-detect."""
+        if midi not in self.held and midi not in self._held_seq:
+            return
+        self.held.discard(midi)
+        while midi in self._held_seq:
+            self._held_seq.remove(midi)
+        self._recompute_chord()
 
     def note_off(self, midi):
         """Key released: the sustain knob controls how long it keeps ringing."""
         with self.lock:
-            self.held.discard(midi)
-            if midi in self._held_seq:
-                self._held_seq.remove(midi)
+            if KEY_LOW <= midi < SPLIT and self.acmp:
+                self._drop_chord_key(midi)
+            else:
+                self.held.discard(midi)
             outs = self.live.pop(midi, None)
             if outs is not None:
                 for out, layer in outs:
@@ -316,6 +344,8 @@ class Engine:
     def release_note(self, midi):
         """Sustain pedal lifted: the note fades with the voice's own decay."""
         with self.lock:
+            if KEY_LOW <= midi < SPLIT:
+                self._drop_chord_key(midi)
             outs = self.live.pop(midi, None)
             if outs is not None:
                 for out, layer in outs:
@@ -324,6 +354,8 @@ class Engine:
     def panic_note(self, midi):
         """Stop a note immediately, ignoring the sustain knob."""
         with self.lock:
+            if KEY_LOW <= midi < SPLIT:
+                self._drop_chord_key(midi)
             outs = self.live.pop(midi, None)
             if outs is not None:
                 for out, layer in outs:
@@ -389,6 +421,7 @@ class Engine:
                 self.pend = section
             else:
                 self.main = section
+                self.sec = section
 
     def ending_button(self):
         with self.lock:
@@ -404,6 +437,8 @@ class Engine:
     def toggle_acmp(self):
         with self.lock:
             self.acmp = not self.acmp
+            if not self.acmp and not self.running:
+                self.waiting = None
 
     def toggle_sync(self):
         with self.lock:
@@ -471,12 +506,19 @@ class Engine:
         Used by the style editor so every edit can be heard immediately.
         """
         with self.lock:
-            self._custom_style = style_dict
-            if self.step >= style_dict.get("len", 16):
+            # Copy so later caller-side mutation does not bypass checks.
+            self._custom_style = dict(style_dict)
+            try:
+                length = int(style_dict.get("len", 16))
+            except (TypeError, ValueError):
+                length = 16
+            if length <= 0:
+                length = 16
+            if self.step >= length:
                 self.step = 0
-        self._apply_drum_set()
-        self._apply_note_vols()
-        self._preload_voices()
+            self._apply_drum_set()
+            self._apply_note_vols()
+            self._preload_voices()
 
     def play_now(self, intro=False):
         """Start the style immediately, ignoring SYNC START."""
@@ -493,13 +535,25 @@ class Engine:
     def select_style_dict(self, style_dict):
         with self.lock:
             self._silence_active()
+            # Copy so later caller-side mutation does not bypass checks.
+            style_dict = dict(style_dict)
             self._custom_style = style_dict
             self.style_index = 0
             if self.running:
                 self.crash_next = True
-            self.tempo = style_dict.get("bpm", 120)
+            try:
+                self.tempo = max(50, min(200, int(round(
+                    float(style_dict.get("bpm", 120))))))
+            except (TypeError, ValueError):
+                self.tempo = 120
             self._sync_tempo()
-            if self.step >= style_dict.get("len", 16):
+            try:
+                length = int(style_dict.get("len", 16))
+            except (TypeError, ValueError):
+                length = 16
+            if length <= 0:
+                length = 16
+            if self.step >= length:
                 self.step = 0
             self._apply_drum_set()
             self._apply_note_vols()
@@ -569,6 +623,7 @@ class Engine:
             self.mode = data.get("mode") if data.get("mode") in ("s",) else "s"
             self.acmp = bool(data.get("acmp", True))
             self.sync = bool(data.get("sync", False))
+            self._held_seq.clear()
             self.harmony = bool(data.get("harmony", False))
             main = data.get("main")
             self.main = main if main in ("A", "B") else "A"
@@ -780,15 +835,32 @@ class Engine:
                 if not self.running:
                     continue
                 s = self.step
-                self._play_step(s)
+                try:
+                    self._play_step(s)
+                except Exception:
+                    # A bad style entry must not kill the playback thread
+                    # (running stays True but no thread would remain).
+                    traceback.print_exc()
                 if s % 4 == 0:
                     self.beat = s // 4
-                step_dur = 60.0 / self.tempo / 4.0
+                try:
+                    step_dur = 60.0 / self.tempo / 4.0
+                except (TypeError, ZeroDivisionError):
+                    step_dur = 60.0 / 120.0 / 4.0
                 self.next_t += step_dur
                 self.step = s + 1
-                if self.step >= self.style["len"]:
+                try:
+                    length = int(self.style.get("len", 16))
+                except (TypeError, ValueError):
+                    length = 16
+                if length <= 0:
+                    length = 16
+                if self.step >= length:
                     self.step = 0
-                    self._bar_end()
+                    try:
+                        self._bar_end()
+                    except Exception:
+                        traceback.print_exc()
                 now2 = time.perf_counter()
                 if self.next_t < now2 - 0.05:
                     self.next_t = now2 + step_dur
@@ -798,6 +870,19 @@ class Engine:
             self.ending_left -= 1
             if self.ending_left <= 0:
                 self._stop()
+                return
+            # Keep a pending section change (intro/main/ending re-press)
+            # instead of dropping it while the ending is still playing.
+            if self.pend:
+                self.sec = self.pend
+                if self.sec in ("A", "B"):
+                    self.main = self.sec
+                if self.sec == "I":
+                    self.intro_left = self._bars("intro_bars")
+                if self.sec == "E":
+                    self.ending_left = self._bars("ending_bars")
+                self.pend = None
+                self.crash_next = True
             return
         if self.sec == "I":
             self.intro_left -= 1
@@ -971,6 +1056,7 @@ class Engine:
     def _silence_active(self):
         voices = {item["voice"] for item in self.active.values()}
         self.active.clear()
+        self._last_part_note.clear()
         stop_timed = getattr(self.synth, "stop_timed", None)
         if stop_timed is not None:
             for voice in voices:
@@ -988,7 +1074,14 @@ class Engine:
                      "comp", "bass"] + list(NOTE_TRACKS)
 
         def has_pat(pat):
-            return bool(pat and any(pat.get(k) for k in part_keys))
+            if not pat:
+                return False
+            if any(pat.get(k) for k in part_keys):
+                return True
+            # Pad / piano_notes sections also count as real patterns.
+            if pat.get("pad"):
+                return True
+            return bool(pat.get("piano_notes"))
 
         try:
             fill_len = int(S.get("fill_len", 4))
@@ -1199,7 +1292,7 @@ class Engine:
         # the chord (root + quality) that is being played.
         if self.chord:
             midi_note = self._map_c_pattern_note(midi_note, self.chord)
-        midi_note = midi_note + self.transpose
+        midi_note = self._clamp_midi(midi_note + self.transpose)
         vel = self._gain_velocity(vel, gain) * vol_mult
         if vel <= 0.0:
             return
@@ -1220,7 +1313,7 @@ class Engine:
         root, typ = chord
         iv = CHORD_TYPES[typ][1]
         off = iv[1] if offset == "T" else offset
-        midi = 28 + ((root - 28) % 12) + off + self.transpose
+        midi = self._clamp_midi(28 + ((root - 28) % 12) + off + self.transpose)
         gain = self._style_gain()
         if gain > 0.0 and vol_mult > 0.0:
             out_vel = self._gain_velocity(vel, gain) * vol_mult
@@ -1250,7 +1343,7 @@ class Engine:
         note = midi_note
         if self.chord:
             note = self._map_c_pattern_note(note, self.chord)
-        note += self.transpose
+        note = self._clamp_midi(note + self.transpose)
         out_vel = self._gain_velocity(vel, gain) * vol_mult
         if out_vel > 0.0:
             self.synth.play(voice, note, max(0.05, dur), out_vel, part=part)
@@ -1264,7 +1357,7 @@ class Engine:
         iv = CHORD_TYPES[typ][1]
         octave, idx = divmod(degree, len(iv))
         midi = 60 + ((root - 60) % 12) + iv[idx] + 12 * octave
-        midi += self.transpose
+        midi = self._clamp_midi(midi + self.transpose)
         gain = self._style_gain()
         if gain > 0.0 and self.comp_volume > 0.0:
             out_vel = self._gain_velocity(vel, gain) * self.comp_volume
@@ -1282,7 +1375,8 @@ class Engine:
             return
         voice = voice or self.style["comp_voice"]
         for iv in CHORD_TYPES[typ][1]:
-            midi = 55 + ((root + iv - 55) % 12) + self.transpose
+            midi = self._clamp_midi(55 + ((root + iv - 55) % 12)
+                                    + self.transpose)
             self.synth.play(voice, midi, max(0.05, dur), vel)
         if tag == "comp":
             self._last_part_note["comp"] = (time.perf_counter(),
@@ -1292,3 +1386,15 @@ class Engine:
         self.alive = False
         self.running = False
         self.thread.join(timeout=0.5)
+        with self.lock:
+            self._silence_active()
+            for outs in self.live.values():
+                for out, layer in outs:
+                    try:
+                        self.synth.panic_live(out, layer=layer)
+                    except Exception:
+                        pass
+            self.live.clear()
+            self.held.clear()
+            self._held_seq.clear()
+            self.chord = None

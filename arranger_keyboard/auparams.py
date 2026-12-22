@@ -140,14 +140,15 @@ class ParameterCatalog:
             return []
         params = []
         for item in items:
+            # identifier() returns a name string ("gain", "cutoff", ...);
+            # the numeric AUParameterID is parameterID().
             try:
-                identifier = item.identifier()
+                parameter_id = int(item.parameterID())
             except Exception:
-                continue
-            try:
-                parameter_id = int(identifier)
-            except Exception:
-                continue
+                try:
+                    parameter_id = int(item.identifier())
+                except Exception:
+                    continue
             try:
                 name = str(item.displayName())
             except Exception:

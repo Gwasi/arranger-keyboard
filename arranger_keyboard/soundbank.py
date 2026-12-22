@@ -200,6 +200,12 @@ class SynthVoiceHandle:
                 # engine and UI threads never share one.
                 self._ensure_players()
                 player = self._pick_player()
+                # If the pool was exhausted and a busy player was stolen,
+                # drop the stolen note's bookkeeping so its later stop
+                # cannot fade/stop the new note on the shared player.
+                for stolen in [k for k, v in self._active.items()
+                               if v[0] is player]:
+                    self._active.pop(stolen, None)
                 self._active[(channel, midi)] = [player, vol]
             player.setVolume_(vol)
             if not player.isPlaying():
@@ -305,15 +311,17 @@ class BankSynth:
 
         self.engine = av.AVAudioEngine.alloc().init()
         self._mixer = self.engine.mainMixerNode()
-        self._mixer.setOutputVolume_(min(1.0, self.master))
-        # A gain stage after the effects allows >100% master volume; AVAudio
-        # mixer output volume itself is limited to 1.0.
+        # The mixer stays at 1.0: all master gain goes through the EQ gain
+        # stage below (which also allows >100%). Applying the level to both
+        # would square it below 100%.
+        self._mixer.setOutputVolume_(1.0)
         self._master_gain = av.AVAudioUnitEQ.alloc().init()
         self.engine.attachNode_(self._master_gain)
         self.engine.connect_to_fromBus_toBus_format_(
             self._master_gain, self._mixer, 0,
             self._mixer.nextAvailableInputBus(), None)
-        self._master_gain.setGlobalGain_(0.0)
+        self._master_gain.setGlobalGain_(
+            20.0 * math.log10(max(self.master, 0.0001)))
 
         self.reverb = 20.0
         self.chorus = 18.0
@@ -364,6 +372,7 @@ class BankSynth:
                 out_node.nextAvailableInputBus(), None)
             filename = SF2_FILES.get(kit_key)
             sf2_path = drumkit_path(filename) if filename else None
+            gm_program = program
             if sf2_path is not None:
                 url = NSURL.fileURLWithPath_(str(sf2_path))
                 program = 0
@@ -373,9 +382,10 @@ class BankSynth:
             ok, err = sampler.loadSoundBankInstrumentAtURL_program_bankMSB_bankLSB_error_(
                 url, program, PERCUSSION_BANK, 0, None)
             if not ok and sf2_path is not None:
-                # Fall back to the system bank if a bundled kit is unusable.
+                # Fall back to the system bank's GM program for this kit
+                # (not the SF2-only program 0).
                 ok, err = sampler.loadSoundBankInstrumentAtURL_program_bankMSB_bankLSB_error_(
-                    self._url, program, PERCUSSION_BANK, 0, None)
+                    self._url, gm_program, PERCUSSION_BANK, 0, None)
                 if ok:
                     self.sf2_kits.pop(kit_key, None)
             if not ok:
@@ -595,25 +605,46 @@ class BankSynth:
                 return False
             unit = SynthVoiceHandle(self, voice, spec[1])
         with self._lock:
-            self._builtin_units[voice] = (spec[0], unit)
-            self._voices[voice] = unit
-            self._live_voices[voice] = unit
-            self._samplers[id(unit)] = unit
+            if voice in self._builtin_units:
+                duplicate = True
+            else:
+                self._builtin_units[voice] = (spec[0], unit)
+                self._voices[voice] = unit
+                self._live_voices[voice] = unit
+                self._samplers[id(unit)] = unit
+                duplicate = False
+        if duplicate:
+            # Another thread created the unit first; discard ours.
+            if isinstance(unit, SynthVoiceHandle):
+                unit.shutdown()
+            else:
+                try:
+                    self.engine.detachNode_(unit)
+                except Exception:
+                    pass
         return True
 
     def _fade_player(self, player, base_vol, fade_ms=120):
         """Step-fade one player node, then stop it (click-free key-off)."""
         steps = 8
         base_vol = max(0.0, min(1.0, float(base_vol)))
+        with self._lock:
+            self._fade_seq += 1
+            token = self._fade_seq
+            self._fade_tokens[id(player)] = token
 
         def run(i):
             try:
                 if self._closed:
                     return
+                # A newer note on this reused player invalidates the fade.
+                if self._fade_tokens.get(id(player)) != token:
+                    return
                 if i < steps:
                     player.setVolume_(base_vol * (1.0 - i / float(steps)))
                     self._later(fade_ms / 1000.0 / steps, run, i + 1)
                 else:
+                    self._fade_tokens.pop(id(player), None)
                     player.setVolume_(0.0)
                     player.stop()
             except Exception:
@@ -701,7 +732,17 @@ class BankSynth:
             print("Track FX chain unavailable (%s)." % exc)
         chain = {"input": inp, "eq": eq, "delay": delay, "reverb": reverb,
                  "preset": av.AVAudioUnitReverbPresetSmallRoom}
-        self._part_chains[part] = chain
+        with self._lock:
+            existing = self._part_chains.get(part)
+            if existing is None:
+                self._part_chains[part] = chain
+        if existing is not None:
+            for node in (inp, eq, delay, reverb):
+                try:
+                    self.engine.detachNode_(node)
+                except Exception:
+                    pass
+            return existing
         self._apply_chain_time(chain)
         self._apply_chain(part)
         return chain
@@ -717,8 +758,9 @@ class BankSynth:
         echo = float(fx.get("echo", 0))
         times = int(fx.get("times", 1))
         try:
+            # AVAudioUnitDelay feedback is a percentage (-100..100).
             delay.setFeedback_(0.0 if echo <= 0 else
-                               0.30 + (times - 1) * (0.45 / 7.0))
+                               30.0 + (times - 1) * (45.0 / 7.0))
             delay.setWetDryMix_(echo)
         except Exception:
             pass
@@ -795,8 +837,19 @@ class BankSynth:
                     pass
                 return None
             with self._lock:
-                self._fx_units[key] = unit
-                self._samplers[id(unit)] = unit
+                duplicate = key in self._fx_units
+                if not duplicate:
+                    self._fx_units[key] = unit
+                    self._samplers[id(unit)] = unit
+            if duplicate:
+                if isinstance(unit, SynthVoiceHandle):
+                    unit.shutdown()
+                else:
+                    try:
+                        self.engine.detachNode_(unit)
+                    except Exception:
+                        pass
+                return self._fx_units.get(key)
             return unit
         if not routed:
             if self._ensure_builtin_voice(voice):
@@ -826,8 +879,19 @@ class BankSynth:
             unit = SynthVoiceHandle(self, voice, entry[3][1], fx=fx,
                                     part=part)
         with self._lock:
-            self._fx_units[key] = unit
-            self._samplers[id(unit)] = unit
+            duplicate = key in self._fx_units
+            if not duplicate:
+                self._fx_units[key] = unit
+                self._samplers[id(unit)] = unit
+        if duplicate:
+            if isinstance(unit, SynthVoiceHandle):
+                unit.shutdown()
+            else:
+                try:
+                    self.engine.detachNode_(unit)
+                except Exception:
+                    pass
+            return self._fx_units.get(key)
         return unit
 
     def available_instruments(self):
@@ -995,8 +1059,15 @@ class BankSynth:
                 return False
             if preview and not self._plugin_catalog.is_added(voice):
                 self._preview_keys.add(voice)
-            self._plugin_units[voice] = unit
-            self._samplers[id(unit)] = unit
+            with self._lock:
+                if voice in self._plugin_units:
+                    duplicate = True
+                else:
+                    self._plugin_units[voice] = unit
+                    self._samplers[id(unit)] = unit
+                    duplicate = False
+            if duplicate:
+                unit.close()
             return True
 
     def plugin_error(self, voice):
@@ -1130,6 +1201,21 @@ class BankSynth:
                 events[:] = [event for event in events
                              if not (event[0] == "live" and event[1] == midi)]
             events.append((kind, int(midi), float(dur), float(vel)))
+            # Bound the backlog: a plugin that never becomes ready must
+            # not accumulate notes forever (and then burst them all).
+            del events[:-128]
+
+    def _retry_until_vst_ready(self, voice, fn, *args, attempts=30):
+        """Re-run ``fn`` once a VST3 helper reports ready (else drop)."""
+        def attempt(left):
+            unit = self._plugin_units.get(voice)
+            if isinstance(unit, VstInstrument) and not unit.ready:
+                if left > 0:
+                    self._later(0.1, attempt, left - 1)
+                return
+            fn(*args)
+
+        attempt(attempts)
 
     # ------------------------------------------------------------------
     def play(self, voice, midi, dur, vel=0.4, live=False, part=None):
@@ -1161,6 +1247,11 @@ class BankSynth:
                 sampler = self._plugin_units.get(voice)
                 if sampler is None:
                     return
+        if isinstance(sampler, VstInstrument) and not sampler.ready:
+            # The helper is still starting; retry instead of dropping.
+            self._retry_until_vst_ready(
+                voice, self.play, voice, midi, dur, vel, live, part)
+            return
         if isinstance(sampler, SynthVoiceHandle):
             sampler.prepare_timed(midi, dur)
         self._play(sampler, voice, midi, dur, vel, part)
@@ -1168,6 +1259,11 @@ class BankSynth:
     def stop_timed(self, voice=None):
         """Stop all scheduled notes, optionally for one instrument voice."""
         with self._lock:
+            # Queued-but-not-yet-played notes must not fire after a stop.
+            if voice is not None:
+                self._plugin_queue.pop(voice, None)
+            else:
+                self._plugin_queue.clear()
             stop_ids = set()
             if voice is not None:
                 target = self._voices.get(voice)
@@ -1213,6 +1309,10 @@ class BankSynth:
                 sampler = self._plugin_units.get(voice)
                 if sampler is None:
                     return
+        if isinstance(sampler, VstInstrument) and not sampler.ready:
+            self._retry_until_vst_ready(
+                voice, self.play_live, voice, midi, vel, layer, part)
+            return
         key = (int(midi), int(layer))
         with self._lock:
             if key in self._live or key in self._live_tails:
@@ -1338,13 +1438,17 @@ class BankSynth:
             self.drum_set_key = key
             self._drum_parts = parts
 
-    @staticmethod
-    def _stop_sample(entry):
+    def _detach_sample(self, entry):
+        """Stop and detach a sample entry's player nodes from the engine."""
         if not entry:
             return
         for player in entry.get("players", ()):
             try:
                 player.stop()
+            except Exception:
+                pass
+            try:
+                self.engine.detachNode_(player)
             except Exception:
                 pass
 
@@ -1357,7 +1461,7 @@ class BankSynth:
         with self._lock:
             old = self._user_sample_drums.get(name)
             if old is not None:
-                self._stop_sample(old)
+                self._detach_sample(old)
             self._user_sample_drums[name] = entry
             self._user_sample_paths[name] = path
         return True
@@ -1371,32 +1475,41 @@ class BankSynth:
             old = self._user_sample_drums.pop(name, None)
             self._user_sample_paths.pop(name, None)
             self._user_drum_sources[name] = (kit_key, int(note))
-        self._stop_sample(old)
+        self._detach_sample(old)
         return True
 
     def set_drum_sources(self, mapping):
         mapping = mapping or {}
-        for name in list(self._user_drum_sources):
-            if name not in mapping:
-                self._user_drum_sources.pop(name, None)
-        for name, value in mapping.items():
-            if not isinstance(value, (list, tuple)) or len(value) != 2:
-                continue
-            kit_key, note = value
-            if kit_key not in self._drum_samplers:
-                continue
-            try:
-                note = int(note)
-            except (TypeError, ValueError):
-                note = DRUM_SOURCE_NOTES.get(name, 36)
-            self._user_drum_sources[name] = (kit_key, note)
+        with self._lock:
+            replaced = []
+            for name in list(self._user_drum_sources):
+                if name not in mapping:
+                    self._user_drum_sources.pop(name, None)
+            for name, value in mapping.items():
+                if not isinstance(value, (list, tuple)) or len(value) != 2:
+                    continue
+                kit_key, note = value
+                if kit_key not in self._drum_samplers:
+                    continue
+                try:
+                    note = int(note)
+                except (TypeError, ValueError):
+                    note = DRUM_SOURCE_NOTES.get(name, 36)
+                self._user_drum_sources[name] = (kit_key, note)
+                # A kit-sourced piece replaces any loaded user sample.
+                old = self._user_sample_drums.pop(name, None)
+                self._user_sample_paths.pop(name, None)
+                if old is not None:
+                    replaced.append(old)
+        for old in replaced:
+            self._detach_sample(old)
 
     def clear_user_drum(self, name):
         with self._lock:
             old = self._user_sample_drums.pop(name, None)
             self._user_sample_paths.pop(name, None)
             self._user_drum_sources.pop(name, None)
-        self._stop_sample(old)
+        self._detach_sample(old)
 
     def set_drum_samples(self, mapping):
         """Apply the custom drum samples stored in a style."""
@@ -1512,7 +1625,7 @@ class BankSynth:
         value = max(0.0, min(2.0, float(value)))
         self.master = value
         try:
-            self._mixer.setOutputVolume_(min(1.0, value))
+            self._mixer.setOutputVolume_(1.0)
         except Exception:
             pass
         try:

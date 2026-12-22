@@ -933,6 +933,10 @@ class StyleEditor:
 
     def _adjust_note_velocity(self, entry, delta):
         self._snapshot()
+        # Freshly painted notes are 5-element lists; pad with the
+        # default velocity before writing slot 5.
+        while len(entry) < 6:
+            entry.append(1.0 if len(entry) == 5 else 0)
         entry[5] = round(max(0.0, min(2.0,
                                       self._note_velocity(entry) + delta)), 2)
         self._changed()
@@ -1261,7 +1265,9 @@ class StyleEditor:
                 "kind": "move_sel",
                 "start_step": step,
                 "start_row": row,
-                "orig": [(e, int(e[0]), int(e[1]))
+                "orig": [(e, int(e[0]),
+                          e[1] if isinstance(e[1], int)
+                          else self.roll_base + self._row_of(e))
                          for e in self.selected],
                 "moved": False,
                 "snapped": False,

@@ -621,6 +621,8 @@ class App:
             "style_name": s["style_name"],
             "style_index": s["style"],
             "voice": s["voice"],
+            "voice2": s["voice2"],
+            "melody2_volume": s["melody2_volume"],
             "tempo": s["tempo"],
             "transpose": s["transpose"],
             "mode": s["mode"],
@@ -1005,15 +1007,14 @@ class App:
             except (TypeError, ValueError):
                 val = default
             self._set_param_value(key, val)
-        try:
-            self.reverb_knob.set_value(int(song.get("reverb", 20)),
-                                       notify=True)
-            self.chorus_knob.set_value(int(song.get("chorus", 18)),
-                                       notify=True)
-            self.sustain_knob.set_value(int(song.get("sustain_level", 0)),
-                                        notify=True)
-        except (TypeError, ValueError):
-            pass
+        for knob, key, default in (
+                (self.reverb_knob, "reverb", 20),
+                (self.chorus_knob, "chorus", 18),
+                (self.sustain_knob, "sustain_level", 0)):
+            try:
+                knob.set_value(int(song.get(key, default)), notify=True)
+            except (TypeError, ValueError):
+                pass
         self.song_active_at = self._song_key(song)
         self._song_notice("LOADED")
         self._update_ui()
@@ -1503,7 +1504,7 @@ class App:
         elif action == "sync":
             self._sync()
         elif action == "start":
-            self.engine.start_button()
+            self._start()
         elif action == "intro":
             self._intro()
         elif action == "main_a":
@@ -1601,7 +1602,8 @@ class App:
                 for track in NOTE_TRACKS}
 
         sections = {}
-        base = {k: style.get(k, "") for k in ("kick", "snare", "rim", "hat", "open")}
+        base = {k: style.get(k, "")
+                for k in ("kick", "snare", "rim", "hat", "open", "crash")}
         sections["main_a"] = {
             "drums": drums_from(style, {}),
             "bass": self._normalize_bass(style.get("bass", [])),
@@ -1610,8 +1612,7 @@ class App:
         sections["main_a"].update(notes_from(style, {}))
         bsec = style.get("B", {}) or {}
         sections["main_b"] = {
-            "drums": {**drums_from(bsec, base),
-                      "crash": pad_pat(bsec.get("crash", ""))},
+            "drums": drums_from(bsec, base),
             "bass": self._normalize_bass(bsec.get("bass", style.get("bass", []))),
             "comp": pad_pat(bsec.get("comp", style.get("comp", ""))),
         }
@@ -1816,10 +1817,9 @@ class App:
             }
             for track in NOTE_TRACKS:
                 sec_dict[track] = copy.deepcopy(notes.get(track, []))
-            if (any(sec_dict[k] and "x" in sec_dict[k]
-                    for k in ("kick", "snare", "rim", "hat", "open", "crash", "comp"))
-                    or sec_dict["bass"]
-                    or any(sec_dict[k] for k in NOTE_TRACKS)):
+            # A section the editor materialised stays stored even when
+            # edited to silence; only never-edited sections stay absent.
+            if sec in sections:
                 style[sec] = sec_dict
         return style
 
@@ -1874,7 +1874,11 @@ class App:
         if key is None:
             return
         try:
-            self.synth.add_instrument(key, category)
+            if not self.synth.add_instrument(key, category):
+                self._notify("Could not add that plugin.", 3.0)
+                self._refresh_plugin_hits()
+                self._update_ui()
+                return
             self.engine.refresh_voices()
             self._notify("Added %s to %s." % (
                 self.engine.voice_label(key), category_label(category)), 3.0)
@@ -2114,12 +2118,15 @@ class App:
                 and self._plugin_editor_add_rect().collidepoint(pos)):
             key = self.plugin_editor_key
             if key:
-                self.synth.add_instrument(key)
-                self.engine.refresh_voices()
-                if self.plugin_manager_open:
-                    self._refresh_plugin_hits()
-                self.plugin_editor_preview = False
-                self._notify("Added %s" % self.plugin_editor_label, 2.5)
+                # Ask for the voice category first (like the manager's
+                # ADD path) instead of silently defaulting to "other",
+                # and only claim success if the add actually happened.
+                self._close_plugin_editor()
+                self.plugin_category_key = key
+                if not self.plugin_manager_open:
+                    self.plugin_manager_open = True
+                self._notify("Choose a voice category for this plugin.", 3.0)
+                self._refresh_plugin_hits()
                 self._update_ui()
             return
         for rect, track, position in self.plugin_editor_rows:
@@ -2134,6 +2141,9 @@ class App:
 
     def _plugin_editor_mouse_move(self, pos):
         if self.plugin_editor_drag is None:
+            return
+        if not pygame.mouse.get_pressed()[0]:
+            self.plugin_editor_drag = None
             return
         position, track = self.plugin_editor_drag
         self._plugin_editor_set(position, self._plugin_editor_value_at(
@@ -2300,12 +2310,53 @@ class App:
             self._release_sustained()
         self._update_ui()
 
+    def _release_keyup(self, e):
+        """Release a computer-key note even while an overlay is open."""
+        ch = self._key_char(e)
+        midi = KEYMAP.get(ch)
+        if midi is not None:
+            self.kb_keys.discard(midi)
+            self._key_release(midi)
+
+    def _release_mousenote(self):
+        if self.mouse_note is not None:
+            self._key_release(self.mouse_note)
+            self.mouse_note = None
+
+    def _release_all_input(self):
+        """Panic every held note and clear all input state.
+
+        Used on window focus loss, where the matching KEYUP /
+        MOUSEBUTTONUP events are lost and would otherwise ring forever.
+        """
+        self.sustain = False
+        notes = self.midi_notes | self.sustained | self.pressed
+        self.midi_notes.clear()
+        self.sustained.clear()
+        self.pressed.clear()
+        self.kb_keys.clear()
+        if self.mouse_note is not None:
+            notes.add(self.mouse_note)
+            self.mouse_note = None
+        if self.active_knob is not None:
+            self.active_knob.dragging = False
+            self.active_knob = None
+        self.active_button = None
+        self.param_drag = None
+        self.voice_vol_drag = None
+        self.plugin_editor_drag = None
+        for midi in notes:
+            self.engine.panic_note(midi)
+        self._update_ui()
+
     def _midi_all_off(self):
         self.sustain = False
         notes = self.midi_notes | self.sustained | self.pressed
         self.midi_notes.clear()
         self.sustained.clear()
         self.pressed.clear()
+        self.kb_keys.clear()
+        self.mouse_note = None
         for midi in notes:
             self.engine.panic_note(midi)
         self._update_ui()
@@ -2652,17 +2703,28 @@ class App:
             return
         if e.type == pygame.QUIT:
             self.running = False
+        elif e.type == getattr(pygame, "WINDOWFOCUSLOST", -1):
+            self._release_all_input()
+            return
         elif self.dialog is not None:
             if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 self._dialog_mouse_down(e.pos)
             elif e.type == pygame.KEYDOWN:
                 self._dialog_key(e)
+            elif e.type == pygame.KEYUP:
+                self._release_keyup(e)
+            elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
+                self._release_mousenote()
             return
         elif self.settings_open:
             if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 self._settings_mouse_down(e.pos)
             elif e.type == pygame.KEYDOWN:
                 self._settings_key(e)
+            elif e.type == pygame.KEYUP:
+                self._release_keyup(e)
+            elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
+                self._release_mousenote()
             return
         elif self.style_editor_open:
             self.style_editor.handle_event(e)
@@ -2676,6 +2738,11 @@ class App:
                 self._plugin_editor_wheel(e.y)
             elif e.type == pygame.KEYDOWN:
                 self._plugin_editor_key(e)
+            elif e.type == pygame.KEYUP:
+                self._release_keyup(e)
+            elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
+                self.plugin_editor_drag = None
+                self._release_mousenote()
             return
         elif self.plugin_manager_open:
             if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
@@ -2684,6 +2751,10 @@ class App:
                 self._plugin_wheel(e.y)
             elif e.type == pygame.KEYDOWN:
                 self._plugin_key(e)
+            elif e.type == pygame.KEYUP:
+                self._release_keyup(e)
+            elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
+                self._release_mousenote()
             return
         elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
             self._mouse_down(e.pos)

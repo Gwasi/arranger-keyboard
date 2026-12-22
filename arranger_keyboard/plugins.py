@@ -61,8 +61,11 @@ class PluginCatalog:
             self._save_added()
 
     def discover(self):
-        descriptions = {}
-        labels = {}
+        # Merge into the previous catalog instead of starting empty: a
+        # transient AU/VST failure must not wipe every plugin voice.
+        with self._lock:
+            descriptions = dict(self._descriptions)
+            labels = dict(self._labels)
         try:
             manager = av.AVAudioUnitComponentManager.sharedAudioUnitComponentManager()
             components = manager.componentsPassingTest_(
